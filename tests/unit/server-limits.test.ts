@@ -19,6 +19,34 @@ type Case = [string, string, (v: unknown) => object, unknown, unknown];
 // [row, message type, payload for a value, last allowed value, first rejected value]
 const CASES: Case[] = [
   [
+    "server/hello name",
+    "server/hello",
+    (v) => ({ name: v }),
+    bytes(64),
+    bytes(65),
+  ],
+  [
+    "server/hello languages count (max)",
+    "server/hello",
+    (v) => ({ name: "s", languages: v }),
+    Array(8).fill("en"),
+    Array(9).fill("en"),
+  ],
+  [
+    "server/hello languages count (min)",
+    "server/hello",
+    (v) => ({ name: "s", languages: v }),
+    ["en"],
+    [],
+  ],
+  [
+    "server/hello language tag",
+    "server/hello",
+    (v) => ({ name: "s", languages: [v] }),
+    "a".repeat(35),
+    "a".repeat(36),
+  ],
+  [
     "stream/clear roles",
     "stream/clear",
     (v) => ({ server_transmitted: 0, roles: v }),
@@ -32,6 +60,13 @@ const CASES: Case[] = [
     (v) => ({ playback_state: "playing", group_id: v, group_name: "g" }),
     "a-_Z9".padEnd(43, "x"),
     "1b4e28ba-2fa1-11d2-883f-0016d3cca427",
+  ],
+  [
+    "group/update group_name",
+    "group/update",
+    (v) => ({ playback_state: "playing", group_id: GROUP_ID, group_name: v }),
+    bytes(64),
+    bytes(65),
   ],
   [
     "player volume command (max)",
@@ -60,6 +95,63 @@ const CASES: Case[] = [
     (v) => ({ player: { command: "set_output_delay", output_delay_ms: v } }),
     0,
     -1,
+  ],
+  [
+    "controller state volume",
+    "server/state",
+    (v) => ({
+      controller: {
+        supported_commands: [],
+        volume: v,
+        muted: false,
+        repeat: "off",
+        shuffle: false,
+      },
+    }),
+    100,
+    101,
+  ],
+  [
+    "metadata title",
+    "server/state",
+    (v) => ({ metadata: { timestamp: 0, title: v } }),
+    bytes(255),
+    bytes(256),
+  ],
+  [
+    "metadata artist",
+    "server/state",
+    (v) => ({ metadata: { timestamp: 0, artist: v } }),
+    bytes(255),
+    bytes(256),
+  ],
+  [
+    "metadata album_artist",
+    "server/state",
+    (v) => ({ metadata: { timestamp: 0, album_artist: v } }),
+    bytes(255),
+    bytes(256),
+  ],
+  [
+    "metadata album",
+    "server/state",
+    (v) => ({ metadata: { timestamp: 0, album: v } }),
+    bytes(255),
+    bytes(256),
+  ],
+  [
+    "metadata artwork_url",
+    "server/state",
+    (v) => ({ metadata: { timestamp: 0, artwork_url: v } }),
+    "a".repeat(2048),
+    "a".repeat(2049),
+  ],
+  [
+    "metadata track",
+    "server/state",
+    (v) => ({ metadata: { timestamp: 0, track: v } }),
+    1,
+    0,
   ],
 ];
 

@@ -48,6 +48,8 @@ export function findLimitViolation(
 ): string | null {
   const payload = isJsonObject(msg.payload) ? msg.payload : {};
   switch (msg.type) {
+    case "server/hello":
+      return serverHelloViolation(payload);
     case "group/update":
       return groupUpdateViolation(payload);
     case "stream/clear":
@@ -59,6 +61,31 @@ export function findLimitViolation(
       return roles.isRoleActive("player@v1") && isJsonObject(payload.player)
         ? playerCommandViolation(payload.player, roles.playerCommands)
         : null;
+    case "server/state":
+      if (
+        roles.isRoleActive("controller@v1") &&
+        isJsonObject(payload.controller) &&
+        outside(payload.controller.volume, 0, 100)
+      ) {
+        return "a controller state volume outside 0-100";
+      }
+      return roles.isRoleActive("metadata@v1") && isJsonObject(payload.metadata)
+        ? metadataStateViolation(payload.metadata)
+        : null;
+  }
+  return null;
+}
+
+function serverHelloViolation(hello: Payload): string | null {
+  if (overBytes(hello.name, 64)) return "a server/hello name over 64 bytes";
+  const languages = hello.languages;
+  if (Array.isArray(languages)) {
+    if (languages.length < 1 || languages.length > 8) {
+      return "a server/hello languages list without 1-8 tags";
+    }
+    if (languages.some((tag) => overBytes(tag, 35))) {
+      return "a server/hello language tag over 35 bytes";
+    }
   }
   return null;
 }
@@ -69,6 +96,9 @@ function groupUpdateViolation(group: Payload): string | null {
     !BASE64URL_32_BYTES.test(group.group_id)
   ) {
     return "a group/update group_id that is not 43 base64url characters";
+  }
+  if (overBytes(group.group_name, 64)) {
+    return "a group/update group_name over 64 bytes";
   }
   return null;
 }
@@ -87,6 +117,21 @@ function playerCommandViolation(
     outside(player.output_delay_ms, 0, 5000)
   ) {
     return "a player set_output_delay command outside 0-5000 ms";
+  }
+  return null;
+}
+
+function metadataStateViolation(metadata: Payload): string | null {
+  for (const field of ["title", "artist", "album_artist", "album"]) {
+    if (overBytes(metadata[field], 255)) {
+      return `a metadata ${field} over 255 bytes`;
+    }
+  }
+  if (overBytes(metadata.artwork_url, 2048)) {
+    return "a metadata artwork_url over 2048 bytes";
+  }
+  if (typeof metadata.track === "number" && metadata.track < 1) {
+    return "a metadata track number below 1";
   }
   return null;
 }
