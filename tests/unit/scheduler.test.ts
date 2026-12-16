@@ -614,7 +614,7 @@ describe("AudioScheduler drift correction (sync mode)", () => {
     expect([1, -1]).toContain(h.scheduler.syncInfo.samplesAdjusted);
   });
 
-  it("keeps the next chunk contiguous after a sample deletion", () => {
+  it("keeps the following chunk contiguous after a sample deletion", () => {
     const h = setup();
     const base = nowUs();
     primeFirstChunk(h, base);
@@ -625,6 +625,19 @@ describe("AudioScheduler drift correction (sync mode)", () => {
     h.scheduler.processAudioQueue();
     const [, b, c] = h.ctx.startedSources;
     expect(c.started!).toBeCloseTo(b.started! + b.buffer!.duration, 9);
+
+    // Also when the following chunk replaces cleared audio.
+    h.state.clearStreamFrom(base + 200_000);
+    h.scheduler.clearBuffersFrom(base + 200_000);
+    h.scheduler.handleDecodedChunk(
+      makeChunk(base + 200_000, h.state.streamGeneration),
+    );
+    h.scheduler.processAudioQueue();
+    const replacement = h.ctx.startedSources[3];
+    expect(replacement.started!).toBeCloseTo(
+      b.started! + b.buffer!.duration,
+      9,
+    );
   });
 
   it("uses playback-rate adjustment for medium smoothed errors in sync mode", () => {

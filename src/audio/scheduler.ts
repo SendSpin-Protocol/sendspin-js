@@ -870,8 +870,7 @@ export class AudioScheduler {
         break;
 
       const chunk = this.audioBufferQueue.shift()!;
-      const chunkServerEndUs =
-        chunk.serverTime + chunk.buffer.duration * 1_000_000;
+      let sourceBuffer = chunk.buffer;
       let playbackTime: number;
       let scheduleTime: number;
       let playbackRate: number;
@@ -959,7 +958,7 @@ export class AudioScheduler {
             scheduleTime = this.nextScheduleTime;
             playbackRate = 1.0;
             const samplesToAdjust = correctionErrorMs > 0 ? -1 : 1;
-            chunk.buffer = this.adjustBufferSamples(
+            sourceBuffer = this.adjustBufferSamples(
               chunk.buffer,
               samplesToAdjust,
             );
@@ -1013,16 +1012,17 @@ export class AudioScheduler {
       }
 
       const source = this.audioContext.createBufferSource();
-      source.buffer = chunk.buffer;
+      source.buffer = sourceBuffer;
       source.playbackRate.value = playbackRate;
       source.connect(this.gainNode);
       source.start(scheduleTime, startOffsetSec);
 
       const actualDuration =
-        (chunk.buffer.duration - startOffsetSec) / playbackRate;
+        (sourceBuffer.duration - startOffsetSec) / playbackRate;
       this.nextPlaybackTime = playbackTime + actualDuration;
       this.nextScheduleTime = scheduleTime + actualDuration;
-      this.lastScheduledServerTime = chunkServerEndUs;
+      this.lastScheduledServerTime =
+        chunk.serverTime + chunk.buffer.duration * 1_000_000;
 
       const scheduledEntry = {
         source,
