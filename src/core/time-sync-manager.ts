@@ -16,6 +16,7 @@ interface TimeSyncSample {
 
 export class TimeSyncManager {
   private timeSyncBurstActive = false;
+  private timeSyncBurstStartedAtMs = 0;
   private timeSyncBurstSentCount = 0;
   private timeSyncInFlightClientTransmitted: number | null = null;
   private timeSyncInFlightTimeout: ReturnType<typeof setTimeout> | null = null;
@@ -28,32 +29,36 @@ export class TimeSyncManager {
     private onSynchronized: () => void,
   ) {}
 
-  // Start an initial burst and schedule recurring bursts.
+  // Start an initial burst. Each burst schedules the next one when it ends.
   startAndSchedule(): void {
     this.stop();
-    this.startTimeSyncBurstIfIdle();
-    this.scheduleNextTimeSyncBurstTick();
+    this.startTimeSyncBurst();
   }
 
-  // Schedule the next burst tick.
-  private scheduleNextTimeSyncBurstTick(): void {
-    const timeSyncTimeout = globalThis.setTimeout(() => {
-      this.startTimeSyncBurstIfIdle();
-      this.scheduleNextTimeSyncBurstTick();
-    }, TIME_SYNC_BURST_INTERVAL_MS);
-    this.stateManager.setTimeSyncInterval(timeSyncTimeout);
-  }
-
-  private startTimeSyncBurstIfIdle(): void {
-    if (this.timeSyncBurstActive) {
-      return;
-    }
-
+  private startTimeSyncBurst(): void {
     this.timeSyncBurstActive = true;
+    this.timeSyncBurstStartedAtMs = performance.now();
     this.timeSyncBurstSentCount = 0;
     this.timeSyncBurstSamples = [];
     this.timeSyncInFlightClientTransmitted = null;
     this.sendNextTimeSyncBurstProbe();
+  }
+
+  // Start the next burst one interval after this one started, or at once if this one ran longer.
+  private scheduleNextTimeSyncBurst(): void {
+    const delayMs =
+      this.timeSyncBurstStartedAtMs +
+      TIME_SYNC_BURST_INTERVAL_MS -
+      performance.now();
+    if (delayMs <= 0) {
+      this.startTimeSyncBurst();
+      return;
+    }
+    const timeSyncTimeout = globalThis.setTimeout(
+      () => this.startTimeSyncBurst(),
+      delayMs,
+    );
+    this.stateManager.setTimeSyncInterval(timeSyncTimeout);
   }
 
   private sendNextTimeSyncBurstProbe(): void {
@@ -99,6 +104,7 @@ export class TimeSyncManager {
 
     console.warn("Sendspin: Time sync probe timed out, aborting current burst");
     this.abortTimeSyncBurst();
+    this.scheduleNextTimeSyncBurst();
   }
 
   private finalizeTimeSyncBurst(): void {
@@ -118,6 +124,7 @@ export class TimeSyncManager {
     this.timeSyncBurstSentCount = 0;
     this.timeSyncInFlightClientTransmitted = null;
     this.timeSyncBurstSamples = [];
+    this.scheduleNextTimeSyncBurst();
 
     if (!wasSynchronized && this.timeFilter.is_synchronized) {
       this.onSynchronized();
@@ -143,7 +150,7 @@ export class TimeSyncManager {
     this.timeSyncBurstSamples = [];
   }
 
-  // Stop all time sync activity (interval + in-flight burst).
+  // Stop all time sync activity (next burst timer + in-flight burst).
   stop(): void {
     this.stateManager.clearTimeSyncInterval();
     this.abortTimeSyncBurst();
