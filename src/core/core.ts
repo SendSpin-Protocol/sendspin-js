@@ -173,7 +173,11 @@ export class SendspinCore implements StreamHandler {
       staticPairingCode: config.staticPairingCode,
       staticPairingCodeLocations: config.staticPairingCodeLocations,
       pairingPskLocations: config.pairingPskLocations,
-      onEvent: (e, d) => this.config.onPairing?.(e, d),
+      onEvent: (e, d) => {
+        // The new pairing record withdraws 'set_output_delay' until the session is paired.
+        if (e === "finalized") this.protocolHandler.sendStateUpdate();
+        this.config.onPairing?.(e, d);
+      },
     });
 
     const helloContext = {
@@ -200,6 +204,10 @@ export class SendspinCore implements StreamHandler {
         onVolumeCommand: config.onVolumeCommand,
         onDelayCommand: config.onDelayCommand,
         getExternalVolume: config.getExternalVolume,
+        // Once the client holds a pairing record, 'set_output_delay' needs a paired session.
+        offerOutputDelayCommand: () =>
+          this.transport.handshakeInfo?.category === "long_term" ||
+          !this.pskStore.hasLongTerm(),
         applicationRoles: config.applicationRoles,
       },
     );

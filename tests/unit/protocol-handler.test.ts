@@ -994,6 +994,29 @@ describe("ProtocolHandler extra", () => {
 
       expect(lastSent(send, "client/state")).toBeUndefined();
     });
+
+    it("withholds set_output_delay and ignores the command while it is not offered", () => {
+      const handler = makeHandler({ offerOutputDelayCommand: () => false });
+      activate(handler);
+      const player = (
+        lastSent(send, "client/state")!.payload as {
+          player: { supported_commands: string[] };
+        }
+      ).player;
+      expect(player.supported_commands).toEqual(["volume", "mute"]);
+      send.mockClear();
+
+      dispatch(handler, {
+        type: "server/command",
+        payload: {
+          player: { command: "set_output_delay", output_delay_ms: 80 },
+        },
+      });
+
+      expect(streamHandler.handleSyncDelayChange).not.toHaveBeenCalled();
+      expect(onDelayCommand).not.toHaveBeenCalled();
+      expect(send).not.toHaveBeenCalled();
+    });
   });
 
   describe("handleServerCommand volume / mute (spec server/command player object)", () => {
