@@ -575,8 +575,8 @@ describe("AudioScheduler drift correction (sync mode)", () => {
   // smoothedError = SYNC_ERROR_ALPHA * R. offsetForSmoothedMs sizes the raw
   // offset to land a target smoothed error in the desired band, independent of
   // the alpha value. The first chunk establishes nextPlaybackTime at offset 0.
-  // The offset is then applied for one contiguous second chunk (gap 100ms <
-  // 0.1s threshold, so the in-sync correction branch runs, not the gap branch).
+  // The offset is then applied for one contiguous second chunk (no gap, so the
+  // in-sync correction branch runs, not the gap branch).
 
   // Raw clientOffset (µs) that yields the given smoothed error (ms) after one chunk.
   function offsetForSmoothedMs(ms: number): number {
@@ -671,7 +671,7 @@ describe("AudioScheduler drift correction (sync mode)", () => {
     const resyncsBefore = h.scheduler.syncInfo.resyncCount;
     // Hard resync is suppressed during the ~1s startup grace on the estimated
     // clock, so advance the wall clock past it before driving the error. Keep
-    // server timestamps contiguous (gap 100ms) so the in-sync resync branch
+    // server timestamps contiguous (no gap) so the in-sync resync branch
     // runs, not the gap branch.
     nowMsValue += 2000;
     // Drive smoothed error to 250ms (> resyncAbove 200). nowUs advanced 2s, so
