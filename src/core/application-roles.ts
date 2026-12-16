@@ -148,6 +148,10 @@ export class ApplicationRoles {
     return [...this.active.keys()].some((role) => familyOf(role.id) === family);
   }
 
+  isVersionActive(id: string): boolean {
+    return [...this.active.keys()].some((role) => role.id === id);
+  }
+
   /** Deactivate every role without messaging the server, and without calling built-in roles. */
   deactivateAll(): void {
     this.connection++;

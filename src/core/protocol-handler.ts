@@ -235,6 +235,15 @@ export class ProtocolHandler {
     this.roles.handleBinary(bytes, receivedAtUs);
   }
 
+  isRoleActive(id: string): boolean {
+    return this.roles.isVersionActive(id);
+  }
+
+  /** The player's current supported_commands. */
+  get playerCommands(): string[] {
+    return [...PLAYER_COMMANDS];
+  }
+
   // Handle server hello: reply with client/hello. client/state and time-sync
   // are deferred to server/activate.
   private handleServerHello(): void {

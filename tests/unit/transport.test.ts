@@ -158,6 +158,21 @@ describe("SendspinTransport", () => {
     expect(h.ws.disconnected).toBe(true);
   });
 
+  it("closes silently on a server/init server_id that is not 43 base64url characters", () => {
+    const h = harness();
+    h.transport.start();
+    // Padding decodes to the same 32 bytes, so only the length check rejects it.
+    const serverId = base64urlEncode(new Uint8Array(32).fill(7)) + "=";
+    h.transport.handleRaw({
+      data: JSON.stringify({
+        type: "server/init",
+        payload: { server_id: serverId, version: 1 },
+      }),
+    } as MessageEvent);
+    expect(h.ws.disconnected).toBe(true);
+    expect(h.ws.sentText).toHaveLength(1);
+  });
+
   it("logs the server/error reason and closes", () => {
     const h = harness();
     const error = vi.spyOn(console, "error").mockImplementation(() => {});
