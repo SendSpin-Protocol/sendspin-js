@@ -870,6 +870,8 @@ export class AudioScheduler {
         break;
 
       const chunk = this.audioBufferQueue.shift()!;
+      const chunkServerEndUs =
+        chunk.serverTime + chunk.buffer.duration * 1_000_000;
       let playbackTime: number;
       let scheduleTime: number;
       let playbackRate: number;
@@ -905,6 +907,13 @@ export class AudioScheduler {
         const serverGapSec = serverGapUs / 1_000_000;
 
         if (Math.abs(serverGapSec) < 0.1) {
+          // Keep the silence the server left before this chunk, in whole frames.
+          const gapFrames = Math.round(serverGapSec * chunk.buffer.sampleRate);
+          if (gapFrames > 0) {
+            const gapSec = gapFrames / chunk.buffer.sampleRate;
+            this.nextPlaybackTime += gapSec;
+            this.nextScheduleTime += gapSec;
+          }
           const syncErrorSec = this.nextPlaybackTime - targetPlaybackTime;
           const syncErrorMs = syncErrorSec * 1000;
           const correctionErrorMs = this.applySyncErrorEma(syncErrorMs);
@@ -1013,8 +1022,7 @@ export class AudioScheduler {
         (chunk.buffer.duration - startOffsetSec) / playbackRate;
       this.nextPlaybackTime = playbackTime + actualDuration;
       this.nextScheduleTime = scheduleTime + actualDuration;
-      this.lastScheduledServerTime =
-        chunk.serverTime + chunk.buffer.duration * 1_000_000;
+      this.lastScheduledServerTime = chunkServerEndUs;
 
       const scheduledEntry = {
         source,

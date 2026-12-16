@@ -614,6 +614,19 @@ describe("AudioScheduler drift correction (sync mode)", () => {
     expect([1, -1]).toContain(h.scheduler.syncInfo.samplesAdjusted);
   });
 
+  it("keeps the next chunk contiguous after a sample deletion", () => {
+    const h = setup();
+    const base = nowUs();
+    primeFirstChunk(h, base);
+    correctOnce(h, base, -offsetForSmoothedMs(2));
+    expect(h.scheduler.syncInfo.samplesAdjusted).toBe(-1);
+
+    h.scheduler.handleDecodedChunk(makeChunk(base + 200_000, 0));
+    h.scheduler.processAudioQueue();
+    const [, b, c] = h.ctx.startedSources;
+    expect(c.started!).toBeCloseTo(b.started! + b.buffer!.duration, 9);
+  });
+
   it("uses playback-rate adjustment for medium smoothed errors in sync mode", () => {
     const h = setup();
     const base = nowUs();
@@ -670,6 +683,20 @@ describe("AudioScheduler server-timestamp gap handling", () => {
     h.scheduler.processAudioQueue();
     expect(h.scheduler.syncInfo.correctionMethod).toBe("resync");
   });
+
+  it.each([20, 99])(
+    "starts a chunk at its own timestamp after a %i ms gap",
+    (gapMs) => {
+      const { scheduler, ctx } = setup();
+      const base = nowUs();
+      scheduler.handleDecodedChunk(makeChunk(base, 0));
+      scheduler.handleDecodedChunk(makeChunk(base + 100_000 + gapMs * 1000, 0));
+      scheduler.processAudioQueue();
+
+      const [a, b] = ctx.startedSources;
+      expect(b.started!).toBeCloseTo(a.started! + 0.1 + gapMs / 1000, 6);
+    },
+  );
 });
 
 describe("AudioScheduler cutover backlog handling", () => {
