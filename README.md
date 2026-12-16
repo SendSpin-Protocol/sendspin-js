@@ -345,7 +345,9 @@ await core.connect();
 ### Application-specific roles
 
 Apps can add their own roles next to the built-in ones. A role's name starts
-with `_` and carries a version. Its messages use the name without the version
+with `_` and carries a version. The full ID, such as `_example_display@v1`,
+must be at most 64 bytes of ASCII 0x21-0x7e other than `"` and `\`, and
+registering any other ID throws. Its messages use the name without the version
 as their key, and its binary message IDs come from 192-255. The SDK advertises
 the role, tracks whether the server activated it, and calls the role only while
 it is active.

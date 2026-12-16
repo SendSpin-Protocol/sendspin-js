@@ -1,6 +1,8 @@
 import type { ApplicationRole, ApplicationRoleSession } from "../types.js";
 
 const ROLE_ID = /^([^@]+)@([^@]+)$/;
+// At most 64 bytes of ASCII 0x21-0x7e other than `"` and `\`.
+const ROLE_ID_CHARS = /^[!#-[\]-~]{1,64}$/;
 const MIN_BINARY_ID = 192;
 const MAX_BINARY_ID = 255;
 // Binary message IDs a custom version of a built-in role shares with it.
@@ -32,6 +34,11 @@ function validate(
   const ids = new Set<string>();
   const binaryOwners = new Map<number, string>();
   for (const role of roles) {
+    if (!ROLE_ID_CHARS.test(role.id)) {
+      throw new Error(
+        `Application role id ${JSON.stringify(role.id)} must be at most 64 bytes of ASCII 0x21-0x7e other than '"' and '\\'`,
+      );
+    }
     const [, family, version] = ROLE_ID.exec(role.id) ?? [];
     if (
       !family ||
