@@ -292,8 +292,8 @@ export class SendspinPlayer {
   /**
    * Update the reported minimum ongoing buffer duration at runtime (ms).
    * Reported to the server via client/state. Debounce calls to avoid reacting
-   * to transient fluctuations. Throws RangeError if not a non-negative finite
-   * number.
+   * to transient fluctuations. Throws RangeError if not a finite number in
+   * 0-5000.
    */
   setMinBufferMs(minBufferMs: number): void {
     this.core.setMinBufferMs(minBufferMs);

@@ -639,7 +639,10 @@ export interface SendspinCoreConfig {
    */
   url?: string;
 
-  /** Human-readable name for this player. Auto-generated if not provided. */
+  /**
+   * Human-readable name for this player. Auto-generated if not provided.
+   * This and the device info below are cut to 64 bytes of UTF-8 when longer.
+   */
   clientName?: string;
 
   /** Product name advertised in client/hello. Omitted when not set. */
@@ -735,7 +738,7 @@ export interface SendspinCoreConfig {
    * Requested minimum ongoing buffer duration in milliseconds reported to the
    * server via client/state, to absorb network jitter during playback.
    * Can be updated at runtime via setMinBufferMs.
-   * Default: 250.
+   * Range 0-5000. Default: 250.
    */
   minBufferMs?: number;
 
@@ -856,7 +859,11 @@ export interface SendspinCoreConfig {
    */
   pairingPskLocations?: PairSecretLocation[];
 
-  /** Application-specific roles to advertise and serve, in preference order. */
+  /**
+   * Application-specific roles to advertise and serve, in preference order.
+   * The constructor throws a RangeError when their support objects push
+   * client/hello over 16384 bytes of UTF-8 JSON or 10 levels of nesting.
+   */
   applicationRoles?: ApplicationRole[];
 
   /** Callback when player state changes (local or from server). */
