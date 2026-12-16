@@ -128,9 +128,11 @@ export class ApplicationRoles {
     if (playbackDropped) {
       for (const [role, activation] of this.active) {
         if (!activation.streamActive || !this.isPlaybackRole(role)) continue;
+        console.warn(
+          `Sendspin: server dropped 'playback' without stream/end for ${role.id}, so the server is non-compliant. Ending the stream.`,
+        );
         activation.streamActive = false;
         call(role, "onStreamEnd", () => role.onStreamEnd?.());
-        if (this.connection !== connection) return NO_CHANGE;
       }
     }
     const removed = [...this.active].filter(
@@ -167,7 +169,6 @@ export class ApplicationRoles {
   /** Deactivate every role without messaging the server, and without calling built-in roles. */
   deactivateAll(): void {
     this.connection++;
-    this.playback = false;
     const roles = [...this.active.keys()];
     this.active.clear();
     for (const role of roles) {

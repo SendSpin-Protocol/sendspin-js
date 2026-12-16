@@ -84,6 +84,7 @@ function track<T extends { core: SendspinCore }>(t: T): T {
 afterEach(() => {
   current?.disconnect();
   current = null;
+  vi.restoreAllMocks();
 });
 
 describe("application role registration", () => {
@@ -514,11 +515,22 @@ describe("connection without the playback activity", () => {
     expect(close).not.toHaveBeenCalled();
   });
 
+  it("keeps playback after a refused activation", () => {
+    const t = track(setup([]));
+    t.activate(["player@v1"]);
+
+    t.internals.transport.cb.onActivateRefused(["player@v1"]);
+    t.route("stream/start", { server_transmitted: 0, player: PCM_STREAM });
+
+    expect(t.internals.stateManager.currentStreamFormat).toEqual(PCM_STREAM);
+  });
+
   it("ends the player stream when playback is dropped, so the next one starts fresh", () => {
     const role = makeRole(PLAYER_EXPERIMENTAL, { binaryMessageIds: [4] });
     const t = track(setup([role]));
     t.activate([PLAYER_EXPERIMENTAL]);
     t.route("stream/start", { server_transmitted: 0, player: PCM_STREAM });
+    vi.spyOn(console, "warn").mockImplementation(() => {});
 
     t.activate([PLAYER_EXPERIMENTAL], []);
     expect(role.onStreamEnd).toHaveBeenCalledOnce();
