@@ -400,6 +400,72 @@ describe("ProtocolHandler extra", () => {
       )["player@v1_support"] as Record<string, unknown>;
       expect(support.buffer_capacity).toBe(123_456);
     });
+
+    it("truncates the name and device info to 64 UTF-8 bytes on a character boundary", () => {
+      const fits = "a".repeat(62) + "é";
+      const handler = makeHandler({
+        clientName: "a".repeat(63) + "é",
+        productName: "\uFEFF" + "b".repeat(60) + "€",
+        manufacturer: fits,
+        softwareVersion: "c".repeat(64) + "d",
+      });
+      handler.sendClientHello();
+
+      const payload = lastSent(send, "client/hello")!.payload as Record<
+        string,
+        unknown
+      >;
+      expect(payload.name).toBe("a".repeat(63));
+      expect(payload.device_info).toEqual({
+        product_name: "\uFEFF" + "b".repeat(60),
+        manufacturer: fits,
+        software_version: "c".repeat(64),
+      });
+    });
+
+    it("rejects application role support that makes client/hello exceed 16384 bytes", () => {
+      const role = (blob: string) => ({ id: "_big@v1", support: { blob } });
+      makeHandler({ applicationRoles: [role("")] }).sendClientHello();
+      const base = new TextEncoder().encode(
+        JSON.stringify(lastSent(send, "client/hello")),
+      ).length;
+      const missing = 16384 - base;
+      const fits =
+        "é".repeat(Math.floor(missing / 2)) + "a".repeat(missing % 2);
+      expect(() =>
+        makeHandler({ applicationRoles: [role(fits)] }),
+      ).not.toThrow();
+      expect(() =>
+        makeHandler({ applicationRoles: [role(fits + "a")] }),
+      ).toThrow(/16384 bytes/);
+    });
+
+    it("sends the support object as checked, ignoring later changes", () => {
+      const support: Record<string, unknown> = { width: 128 };
+      const handler = makeHandler({
+        applicationRoles: [{ id: "_display@v1", support }],
+      });
+      support.blob = "x".repeat(20_000);
+      handler.sendClientHello();
+      const payload = lastSent(send, "client/hello")!.payload as Record<
+        string,
+        unknown
+      >;
+      expect(payload["_display@v1_support"]).toEqual({ width: 128 });
+    });
+
+    it("rejects application role support that nests client/hello deeper than 10 levels", () => {
+      // The message is level 1, its payload level 2 and the support object level 3.
+      const nest = (levels: number): object =>
+        levels === 1 ? {} : { inner: nest(levels - 1) };
+      const role = (support: object) => ({ id: "_deep@v1", support });
+      expect(() =>
+        makeHandler({ applicationRoles: [role(nest(8))] }),
+      ).not.toThrow();
+      expect(() => makeHandler({ applicationRoles: [role(nest(9))] })).toThrow(
+        /10 levels/,
+      );
+    });
   });
 
   describe("handleServerHello", () => {
@@ -746,6 +812,12 @@ describe("ProtocolHandler extra", () => {
         lastSent(send, "client/state")!.payload as Record<string, unknown>
       ).player as Record<string, unknown>;
       expect(player.min_buffer_ms).toBe(99);
+    });
+
+    it("rejects a min_buffer_ms above 5000", () => {
+      expect(() => makeHandler({ minBufferMs: 5001 })).toThrow(RangeError);
+      const handler = makeHandler({ minBufferMs: 5000 });
+      expect(() => handler.setMinBufferMs(5001)).toThrow(RangeError);
     });
 
     it("sends the preferred format until it is cleared", () => {

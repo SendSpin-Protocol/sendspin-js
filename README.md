@@ -15,7 +15,7 @@ import { SendspinPlayer } from '@sendspin/sendspin-js';
 
 const player = new SendspinPlayer({
   url: 'ws://your-server:8095/sendspin',
-  clientName: 'My Web Player',
+  clientName: 'My Web Player',  // This and the next three are cut to 64 bytes of UTF-8
   productName: 'My App',
   manufacturer: 'My Company',
   softwareVersion: '1.2.0',
@@ -211,6 +211,8 @@ player.setRequiredLeadTimeMs(300);
 player.setMinBufferMs(1500);
 ```
 
+`minBufferMs` ranges 0-5000. A value outside that range throws a `RangeError`.
+
 ### Preferred format
 
 `supportedFormats` lists the formats the player advertises to the server, in
@@ -378,6 +380,10 @@ const player = new SendspinPlayer({
 display?.sendCommand({ command: 'touch', x: 10, y: 20 });
 display?.sendState();  // after screen.brightness changed
 ```
+
+Support objects count toward the `client/hello` limits of 16384 bytes of UTF-8
+JSON and 10 levels of nesting. The constructor throws a `RangeError` when the
+hello would exceed either.
 
 `getState` is read for every `client/state`, so keep it synchronous and cheap.
 `onDeactivate` runs when the server removes the role or the connection closes:
