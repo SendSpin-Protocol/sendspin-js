@@ -69,7 +69,9 @@ function truncateUtf8(text: string | undefined): string | undefined {
   let end = MAX_TEXT_BYTES;
   // Step back over UTF-8 continuation bytes to the start of the cut character.
   while ((bytes[end] & 0xc0) === 0x80) end--;
-  return new TextDecoder().decode(bytes.subarray(0, end));
+  return new TextDecoder("utf-8", { ignoreBOM: true }).decode(
+    bytes.subarray(0, end),
+  );
 }
 
 // The root is level 1 and each nested object or array adds one.

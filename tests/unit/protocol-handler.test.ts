@@ -405,7 +405,7 @@ describe("ProtocolHandler extra", () => {
       const fits = "a".repeat(62) + "é";
       const handler = makeHandler({
         clientName: "a".repeat(63) + "é",
-        productName: "b".repeat(63) + "€",
+        productName: "\uFEFF" + "b".repeat(60) + "€",
         manufacturer: fits,
         softwareVersion: "c".repeat(64) + "d",
       });
@@ -417,7 +417,7 @@ describe("ProtocolHandler extra", () => {
       >;
       expect(payload.name).toBe("a".repeat(63));
       expect(payload.device_info).toEqual({
-        product_name: "b".repeat(63),
+        product_name: "\uFEFF" + "b".repeat(60),
         manufacturer: fits,
         software_version: "c".repeat(64),
       });
