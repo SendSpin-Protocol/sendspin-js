@@ -92,8 +92,11 @@ function serverHelloViolation(hello: Payload): string | null {
 
 function groupUpdateViolation(group: Payload): string | null {
   if (
-    typeof group.group_id === "string" &&
-    !BASE64URL_32_BYTES.test(group.group_id)
+    group.group_id !== undefined &&
+    !(
+      typeof group.group_id === "string" &&
+      BASE64URL_32_BYTES.test(group.group_id)
+    )
   ) {
     return "a group/update group_id that is not 43 base64url characters";
   }

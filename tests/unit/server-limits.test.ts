@@ -62,6 +62,13 @@ const CASES: Case[] = [
     "1b4e28ba-2fa1-11d2-883f-0016d3cca427",
   ],
   [
+    "group/update group_id as a number",
+    "group/update",
+    (v) => ({ playback_state: "playing", group_id: v, group_name: "g" }),
+    "a-_Z9".padEnd(43, "x"),
+    123,
+  ],
+  [
     "group/update group_name",
     "group/update",
     (v) => ({ playback_state: "playing", group_id: GROUP_ID, group_name: v }),
