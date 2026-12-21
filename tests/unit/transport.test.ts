@@ -158,11 +158,16 @@ describe("SendspinTransport", () => {
     expect(h.ws.disconnected).toBe(true);
   });
 
-  it("closes silently on a server/init server_id that is not 43 base64url characters", () => {
+  // Both decode to the same 32 bytes as a valid ID, so only the format check rejects them.
+  it.each([
+    ["a padded ID", base64urlEncode(new Uint8Array(32).fill(7)) + "="],
+    [
+      "an array holding a valid ID",
+      [base64urlEncode(new Uint8Array(32).fill(7))],
+    ],
+  ])("closes silently on a server/init server_id that is %s", (_, serverId) => {
     const h = harness();
     h.transport.start();
-    // Padding decodes to the same 32 bytes, so only the length check rejects it.
-    const serverId = base64urlEncode(new Uint8Array(32).fill(7)) + "=";
     h.transport.handleRaw({
       data: JSON.stringify({
         type: "server/init",

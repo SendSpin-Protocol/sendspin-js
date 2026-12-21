@@ -256,11 +256,12 @@ export class SendspinTransport {
     if (this.state === "await_server_init" && msg.type === "server/init") {
       if (
         msg.payload.version !== 1 ||
-        !BASE64URL_32_BYTES.test(String(msg.payload.server_id))
+        typeof msg.payload.server_id !== "string" ||
+        !BASE64URL_32_BYTES.test(msg.payload.server_id)
       ) {
         return this.fail();
       }
-      this.serverId = String(msg.payload.server_id);
+      this.serverId = msg.payload.server_id;
       this.rawServerInit = utf8.encode(raw);
       this.hs = new HandshakeState({
         suite: this.suite,
