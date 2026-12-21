@@ -1,4 +1,4 @@
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi } from "vitest";
 import {
   harness,
   completeHandshake,
@@ -80,5 +80,21 @@ describe("transport server/activate active_roles", () => {
     } as MessageEvent);
     expect(h.ws.disconnected).toBe(true);
     expect(h.ws.sentBinary.length).toBe(before);
+  });
+
+  it("closes without any message on an active_roles entry over 64 bytes", () => {
+    const h = harness();
+    const { serverSession } = completeHandshake(h);
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const before = h.ws.sentBinary.length;
+    h.transport.handleRaw({
+      data: activate(serverSession, {
+        activities: ["playback"],
+        active_roles: ["player@v1", `_${"x".repeat(61)}@v1`],
+      }),
+    } as MessageEvent);
+    expect(h.ws.disconnected).toBe(true);
+    expect(h.ws.sentBinary.length).toBe(before);
+    expect(h.cb.onControlMessage).not.toHaveBeenCalled();
   });
 });

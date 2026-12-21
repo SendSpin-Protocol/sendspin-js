@@ -158,6 +158,26 @@ describe("SendspinTransport", () => {
     expect(h.ws.disconnected).toBe(true);
   });
 
+  // Both decode to the same 32 bytes as a valid ID, so only the format check rejects them.
+  it.each([
+    ["a padded ID", base64urlEncode(new Uint8Array(32).fill(7)) + "="],
+    [
+      "an array holding a valid ID",
+      [base64urlEncode(new Uint8Array(32).fill(7))],
+    ],
+  ])("closes silently on a server/init server_id that is %s", (_, serverId) => {
+    const h = harness();
+    h.transport.start();
+    h.transport.handleRaw({
+      data: JSON.stringify({
+        type: "server/init",
+        payload: { server_id: serverId, version: 1 },
+      }),
+    } as MessageEvent);
+    expect(h.ws.disconnected).toBe(true);
+    expect(h.ws.sentText).toHaveLength(1);
+  });
+
   it("logs the server/error reason and closes", () => {
     const h = harness();
     const error = vi.spyOn(console, "error").mockImplementation(() => {});

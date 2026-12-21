@@ -23,6 +23,7 @@ import { SUITES } from "./noise/suites.js";
 import { PairingManager } from "./pairing.js";
 import { base64urlDecode } from "./noise/base64url.js";
 import { encodePairingToken } from "./noise/pairing-token.js";
+import { findLimitViolation } from "./server-limits.js";
 import type {
   ActivatePairing,
   SendspinCoreConfig,
@@ -210,6 +211,8 @@ export class SendspinCore implements StreamHandler {
     msg: { type: string; payload?: unknown },
     receivedAtUs: number,
   ): void {
+    const violation = findLimitViolation(msg, this.protocolHandler);
+    if (violation) return this.transport.closeOnProtocolError(violation);
     if (msg.type === "server/hello") {
       this.pairing.onServerHello(
         ((msg.payload ?? {}) as { languages?: unknown }).languages,
