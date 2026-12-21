@@ -525,6 +525,23 @@ describe("connection without the playback activity", () => {
     expect(t.internals.stateManager.currentStreamFormat).toEqual(PCM_STREAM);
   });
 
+  it("ends the player stream after removing the roles the same activation removes", () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const display = makeRole(DISPLAY_V1);
+    const player = makeRole(PLAYER_EXPERIMENTAL, {
+      binaryMessageIds: [4],
+      onStreamEnd: vi.fn(() => display.session!.sendCommand({ x: 1 })),
+    });
+    const t = track(setup([player, display]));
+    t.activate([PLAYER_EXPERIMENTAL, DISPLAY_V1]);
+    t.route("stream/start", { server_transmitted: 0, player: PCM_STREAM });
+
+    t.activate([PLAYER_EXPERIMENTAL], []);
+
+    expect(player.onStreamEnd).toHaveBeenCalledOnce();
+    expect(t.sent("client/command")).toEqual([]);
+  });
+
   it("ends the player stream when playback is dropped, so the next one starts fresh", () => {
     const role = makeRole(PLAYER_EXPERIMENTAL, { binaryMessageIds: [4] });
     const t = track(setup([role]));

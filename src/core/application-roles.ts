@@ -125,6 +125,11 @@ export class ApplicationRoles {
     const connection = this.connection;
     const playbackDropped = this.playback && !playback;
     this.playback = playback;
+    const removed = [...this.active].filter(
+      ([role]) => !activeRoles.has(role.id),
+    );
+    // Remove every role first, so no callback can use a removed role.
+    for (const [role] of removed) this.active.delete(role);
     if (playbackDropped) {
       for (const [role, activation] of this.active) {
         if (!activation.streamActive || !this.isPlaybackRole(role)) continue;
@@ -135,11 +140,6 @@ export class ApplicationRoles {
         call(role, "onStreamEnd", () => role.onStreamEnd?.());
       }
     }
-    const removed = [...this.active].filter(
-      ([role]) => !activeRoles.has(role.id),
-    );
-    // Remove every role first, so no deactivation callback can use another removed role.
-    for (const [role] of removed) this.active.delete(role);
     for (const [role, activation] of removed) {
       if (activation.clientStreamOpen && this.connection === connection) {
         this.deps.sendControl(clientStreamEnd(role), role.id);
