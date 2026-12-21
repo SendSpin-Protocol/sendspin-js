@@ -538,7 +538,7 @@ describe("ProtocolHandler extra", () => {
       activate(handler);
       dispatch(handler, {
         type: "server/activate",
-        payload: { active_roles: [] },
+        payload: { activities: ["playback"], active_roles: [] },
       });
       send.mockClear();
 

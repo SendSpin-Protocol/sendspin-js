@@ -405,6 +405,10 @@ and a custom player version may also use the player's binary message IDs
 implements it activates it instead. While it is active, it receives that
 role's messages and the built-in version stays inactive, so the SDK's own
 handling of that role (such as `serverState.metadata` for `metadata`) stops.
+Like the built-in player, a custom player version receives no `stream/start`
+objects or audio while `'playback'` is not among the connection's
+activities, and its `onStreamEnd` is called if the server drops `'playback'`
+while its stream is active.
 
 ## Local development
 

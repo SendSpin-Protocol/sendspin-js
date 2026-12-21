@@ -299,7 +299,10 @@ export class ProtocolHandler {
   // until the clock syncs), time-sync, and periodic state updates. A repeat
   // activate only applies role changes.
   private handleServerActivate(message: ServerActivate): void {
-    this.applyActivation(message.payload.active_roles);
+    this.applyActivation(
+      message.payload.active_roles,
+      message.payload.activities.includes("playback"),
+    );
   }
 
   /** Resume after a server/activate the client refused, under the roles still in effect. */
@@ -307,7 +310,10 @@ export class ProtocolHandler {
     this.applyActivation(activeRoles);
   }
 
-  private applyActivation(activeRoles: string[] | undefined): void {
+  private applyActivation(
+    activeRoles: string[] | undefined,
+    playback?: boolean,
+  ): void {
     if (this.newConnection) {
       this.newConnection = false;
       // A new connection starts without streams.
@@ -318,6 +324,7 @@ export class ProtocolHandler {
     if (activeRoles !== undefined) {
       const { changed, addedState } = this.roles.applyActivation(
         new Set(activeRoles),
+        playback,
       );
       // A version swap can leave client/state unchanged, but the server still needs one.
       if (addedState) this.lastSentState = null;
