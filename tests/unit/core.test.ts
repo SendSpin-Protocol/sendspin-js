@@ -194,6 +194,32 @@ describe("SendspinCore (offline)", () => {
       expect(onAudioData.mock.calls[0][0].serverTimeUs).toBe(2000);
     });
 
+    it("emits audio on arrival, even late or before the clock syncs", async () => {
+      const onAudioData = vi.fn();
+      core.onAudioData = onAudioData;
+      core._stateManager.currentStreamFormat = PCM_FORMAT;
+      const chunk = (timestampUs: number) => {
+        const data = new Uint8Array(13 + 4 * PCM_FORMAT.channels);
+        data[0] = 4;
+        new DataView(data.buffer).setBigInt64(1, BigInt(timestampUs));
+        return data.buffer;
+      };
+
+      core.handleBinaryMessage(chunk(1000));
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(onAudioData).toHaveBeenCalledTimes(1);
+
+      core._timeFilter.update(0, 500, 1_000_000);
+      core.handleBinaryMessage(
+        chunk(core.getCurrentServerTimeUs() - 1_000_000),
+      );
+      core.handleBinaryMessage(
+        chunk(core.getCurrentServerTimeUs() + 60_000_000),
+      );
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(onAudioData).toHaveBeenCalledTimes(3);
+    });
+
     it("keeps a decoding chunk before from_timestamp and drops one at or after it", async () => {
       const onAudioData = vi.fn();
       core.onAudioData = onAudioData;

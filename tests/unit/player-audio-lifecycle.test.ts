@@ -64,4 +64,130 @@ describe("SendspinPlayer audio lifecycle", () => {
 
     expect(contexts[0].state).toBe("closed");
   });
+
+  describe("with undecoded audio", () => {
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    let core: any;
+    let player: SendspinPlayer;
+
+    beforeEach(() => {
+      player = createPlayer();
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      core = (player as any).core;
+      core._timeFilter.update(0, 500, 1_000_000);
+      core._stateManager.currentStreamFormat = {
+        codec: "pcm",
+        sample_rate: 48000,
+        channels: 2,
+        bit_depth: 16,
+      };
+      core._stateManager.isPlaying = true;
+    });
+
+    afterEach(() => player.disconnect());
+
+    const pushChunk = (serverTimeUs: number): void => {
+      const chunk = new Uint8Array(17);
+      chunk[0] = 4;
+      new DataView(chunk.buffer).setBigInt64(1, BigInt(serverTimeUs));
+      core.handleBinaryMessage(chunk.buffer);
+    };
+
+    const pushChunkAhead = (aheadUs: number): number => {
+      const serverTimeUs = core.getCurrentServerTimeUs() + aheadUs;
+      pushChunk(serverTimeUs);
+      return serverTimeUs;
+    };
+
+    it("decodes as far ahead as the scheduling horizon", async () => {
+      const handleDecodedChunk = vi
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        .spyOn((player as any).scheduler, "handleDecodedChunk")
+        .mockImplementation(() => {});
+
+      pushChunkAhead(15_000_000);
+
+      await vi.waitFor(() => expect(handleDecodedChunk).toHaveBeenCalled());
+    });
+
+    describe("pacing", () => {
+      let handleDecodedChunk: ReturnType<typeof vi.fn>;
+
+      beforeEach(() => {
+        handleDecodedChunk = vi
+          // eslint-disable-next-line @typescript-eslint/no-explicit-any
+          .spyOn((player as any).scheduler, "handleDecodedChunk")
+          .mockImplementation(() => {}) as never;
+      });
+
+      const settle = () => new Promise((resolve) => setTimeout(resolve, 20));
+
+      it("holds audio until the clock syncs, then decodes it", async () => {
+        const serverTimeUs = core.getCurrentServerTimeUs() + 1_000_000;
+        core._timeFilter.reset();
+        pushChunk(serverTimeUs);
+        await settle();
+        expect(handleDecodedChunk).not.toHaveBeenCalled();
+
+        core._timeFilter.update(0, 500, 1_000_000);
+        core.handleTimeSynchronized();
+
+        await vi.waitFor(() =>
+          expect(handleDecodedChunk).toHaveBeenCalledOnce(),
+        );
+      });
+
+      it("decodes earlier once the output delay grows", async () => {
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        const leadSec = (player as any).scheduler.getDecodeLeadSec();
+        pushChunkAhead((leadSec + 3) * 1_000_000);
+        await settle();
+        expect(handleDecodedChunk).not.toHaveBeenCalled();
+
+        player.setSyncDelay(5000);
+
+        await vi.waitFor(() =>
+          expect(handleDecodedChunk).toHaveBeenCalledOnce(),
+        );
+      });
+
+      it("disconnect drops audio that was not decoded yet", async () => {
+        const serverTimeUs = core.getCurrentServerTimeUs() + 1_000_000;
+        core._timeFilter.reset();
+        pushChunk(serverTimeUs);
+
+        player.disconnect();
+        core._timeFilter.update(0, 500, 1_000_000);
+        core.handleTimeSynchronized();
+        await settle();
+
+        expect(handleDecodedChunk).not.toHaveBeenCalled();
+      });
+    });
+
+    it("wakes the decode queue when a scheduled chunk finishes playing", () => {
+      const wake = vi.spyOn(core, "_wakeDecoder");
+
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      (player as any).scheduler.onSourceEnded();
+
+      expect(wake).toHaveBeenCalledOnce();
+    });
+
+    it("keeps playing after a connection drop until that audio has played", () => {
+      pushChunkAhead(60_000_000);
+
+      core.onTransportClose();
+
+      expect(player.isPlaying).toBe(true);
+    });
+
+    it("stops after a connection drop when a clear discarded that audio", () => {
+      core.handleStreamClear(pushChunkAhead(60_000_000));
+
+      core.onTransportClose();
+
+      expect(player.isPlaying).toBe(false);
+    });
+  });
 });

@@ -129,6 +129,13 @@ export class SendspinPlayer {
     });
 
     // Wire core events to scheduler
+    this.core._setDecodePacing(
+      () => this.scheduler.getDecodeLeadSec(),
+      (serverTimeUs, serverNowUs) =>
+        this.scheduler.canStillPlay(serverTimeUs, serverNowUs),
+    );
+    // Audio events still fire where background timers are held back.
+    this.scheduler.onSourceEnded = () => this.core._wakeDecoder();
     this.core.onAudioData = (chunk) => {
       this.scheduler.handleDecodedChunk(chunk);
     };
@@ -201,7 +208,10 @@ export class SendspinPlayer {
   private scheduleDisconnectPlaybackReset(): void {
     this.cancelPendingDisconnectPlaybackReset();
 
-    const runwaySec = this.scheduler.measureBufferedPlaybackRunwaySec();
+    const runwaySec = Math.max(
+      this.scheduler.measureBufferedPlaybackRunwaySec(),
+      this.core._undecodedRunwaySec,
+    );
     if (runwaySec <= 0) {
       this.resetPlaybackStateAfterDisconnect();
       return;

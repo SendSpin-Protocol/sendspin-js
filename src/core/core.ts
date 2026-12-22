@@ -8,6 +8,7 @@
  */
 
 import { SendspinDecoder } from "../audio/decoder.js";
+import { DecodeQueue } from "../audio/decode-queue.js";
 import { ProtocolHandler } from "./protocol-handler.js";
 import { StateManager } from "./state-manager.js";
 import { WebSocketManager } from "./websocket-manager.js";
@@ -45,6 +46,8 @@ export class SendspinCore implements StreamHandler {
   private stateManager: StateManager;
   private timeFilter: SendspinTimeFilter;
   private decoder: SendspinDecoder;
+  /** Null until _setDecodePacing(), so audio is then decoded on arrival. */
+  private decodeQueue: DecodeQueue | null = null;
 
   private config: SendspinCoreConfig;
   private _syncDelayMs: number;
@@ -293,7 +296,11 @@ export class SendspinCore implements StreamHandler {
       return;
     }
     const generation = this.stateManager.streamGeneration;
-    this.decoder.handleBinaryMessage(data, format, generation);
+    if (this.decodeQueue) {
+      this.decodeQueue.push(data, format, generation);
+    } else {
+      void this.decoder.handleBinaryMessage(data, format, generation);
+    }
   }
 
   handleStreamStart(format: StreamFormat, isFormatUpdate: boolean): void {
@@ -320,7 +327,12 @@ export class SendspinCore implements StreamHandler {
   // A new generation makes the decoder drop decodes still in flight.
   private discardPendingAudio(): void {
     this.stateManager.resetStreamAnchors();
+    this.decodeQueue?.clear();
     this.decoder.clearState();
+  }
+
+  handleTimeSynchronized(): void {
+    void this.decodeQueue?.pump();
   }
 
   handleVolumeUpdate(): void {
@@ -331,6 +343,7 @@ export class SendspinCore implements StreamHandler {
     this._syncDelayMs = clampSyncDelayMs(delayMs);
     this.delayStore.save(this._syncDelayMs);
     this._onSyncDelayChange?.(this._syncDelayMs);
+    void this.decodeQueue?.pump();
   }
 
   handleSyncDelayChange(delayMs: number): void {
@@ -442,6 +455,7 @@ export class SendspinCore implements StreamHandler {
     this.stateManager.clearAllIntervals();
     this.wsManager.disconnect();
     this.resetSession();
+    this.decodeQueue?.clear();
     this.decoder.close();
     this.timeFilter.reset();
     this.stateManager.reset();
@@ -671,5 +685,36 @@ export class SendspinCore implements StreamHandler {
   /** @internal */
   get _timeFilter(): SendspinTimeFilter {
     return this.timeFilter;
+  }
+
+  /**
+   * @internal Keeps received audio encoded until this many seconds before its
+   * server timestamp, instead of decoding it on arrival. Chunks that can no
+   * longer play are skipped.
+   */
+  _setDecodePacing(
+    getLeadSec: () => number,
+    canStillPlay: (serverTimeUs: number, serverNowUs: number) => boolean,
+  ): void {
+    this.decodeQueue = new DecodeQueue(
+      (data, format, generation) =>
+        this.decoder.handleBinaryMessage(data, format, generation),
+      () =>
+        this.timeFilter.is_synchronized ? this.getCurrentServerTimeUs() : null,
+      (generation, serverTimeUs) =>
+        this.stateManager.isChunkLive(generation, serverTimeUs),
+      getLeadSec,
+      canStillPlay,
+    );
+  }
+
+  /** @internal Decodes queued audio that is due, without waiting for a timer. */
+  _wakeDecoder(): void {
+    void this.decodeQueue?.pump();
+  }
+
+  /** @internal Seconds of received audio not yet decoded. */
+  get _undecodedRunwaySec(): number {
+    return this.decodeQueue?.runwaySec() ?? 0;
   }
 }
