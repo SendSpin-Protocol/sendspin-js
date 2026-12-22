@@ -183,10 +183,6 @@ export class ApplicationRoles {
     return { changed, addedState };
   }
 
-  isActive(family: string): boolean {
-    return [...this.active.keys()].some((role) => familyOf(role.id) === family);
-  }
-
   isVersionActive(id: string): boolean {
     return [...this.active.keys()].some((role) => role.id === id);
   }

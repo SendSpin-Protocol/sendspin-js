@@ -431,6 +431,9 @@ describe("SendspinCore encryption wiring", () => {
       ],
     });
     await core.connect();
+    // client/state waits for a synchronized clock.
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    (core as any).timeFilter.update(0, 500, 1_000_000);
     const { serverSession, clientId, priorHash } = completeHandshake(
       ws,
       server,

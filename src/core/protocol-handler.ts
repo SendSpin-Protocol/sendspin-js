@@ -149,6 +149,7 @@ export class ProtocolHandler {
   private timeSyncManager: TimeSyncManager;
   private activated = false;
   private newConnection = true;
+  private awaitingFirstMetadata = false;
   private skipHardwareRead = false;
   private lastSentState: string | null = null;
   private readonly hello: ClientHello;
@@ -257,6 +258,7 @@ export class ProtocolHandler {
       },
       {
         id: "metadata@v1",
+        onActivate: () => (this.awaitingFirstMetadata = true),
         onServerState: (metadata) =>
           this.applyMetadata(metadata as ServerStateMetadata),
         onDeactivate: () => this.stateManager.discardRoleState(["metadata"]),
@@ -311,9 +313,9 @@ export class ProtocolHandler {
     this.sendClientHello();
   }
 
-  // Handle server/activate: start the initial client/state (held for a player
-  // or source until the clock syncs), time-sync, and periodic state updates. A
-  // repeat activate only applies role changes.
+  // Handle server/activate: start the initial client/state (held until the
+  // clock syncs), time-sync, and periodic state updates. A repeat activate only
+  // applies role changes.
   private handleServerActivate(message: ServerActivate): void {
     this.applyActivation(
       message.payload.active_roles,
@@ -394,11 +396,14 @@ export class ProtocolHandler {
     this.stateManager.clearStateUpdateInterval();
   }
 
-  // Until the clock syncs, the filter has no estimate to translate the
-  // metadata timestamp with, so the update is held until then.
+  // The first metadata after the role was added applies at once. Until the clock
+  // syncs, the filter has no estimate to translate a later timestamp with, so
+  // the update is held until then.
   private applyMetadata(metadata: ServerStateMetadata): void {
+    const isFirst = this.awaitingFirstMetadata;
+    this.awaitingFirstMetadata = false;
     let metadataDelayMs: number | null = 0;
-    if (metadata) {
+    if (metadata && !isFirst) {
       metadataDelayMs = this.timeFilter.is_synchronized
         ? this.metadataDelayMs(metadata.timestamp)
         : null;
@@ -588,11 +593,7 @@ export class ProtocolHandler {
   sendStateUpdate(skipHardwareRead = false): void {
     if (!this.activated) return;
     // The time sync manager sends the held state once the clock first syncs.
-    if (
-      (this.roles.isActive("player") || this.roles.isActive("source")) &&
-      !this.timeFilter.is_synchronized
-    )
-      return;
+    if (!this.timeFilter.is_synchronized) return;
     this.skipHardwareRead = skipHardwareRead;
     const payload: ClientState["payload"] = {
       available: true,
