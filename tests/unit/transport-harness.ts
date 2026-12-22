@@ -56,6 +56,14 @@ export function harness(unpairedAccess = true) {
       suiteId: "chacha",
       unpairedAccess,
       pairMethods: () => ({ pairing_psk: {} }),
+      supportedRoles: () => [
+        "player@v1",
+        "controller@v1",
+        "source@_x",
+        "_example_display@v1",
+        "_example_mic@v1",
+        "_example_mic@v2",
+      ],
     },
     cb,
   );

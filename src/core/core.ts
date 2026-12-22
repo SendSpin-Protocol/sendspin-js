@@ -127,6 +127,7 @@ export class SendspinCore implements StreamHandler {
         suiteId: config.suite ?? "chacha",
         unpairedAccess: config.unpairedAccess ?? true,
         pairMethods: () => this.pairing.supportedPairMethods(),
+        supportedRoles: () => this.protocolHandler.supportedRoles,
       },
       {
         onHandshakeComplete: (info) => {

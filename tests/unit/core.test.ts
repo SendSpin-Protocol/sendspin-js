@@ -270,6 +270,36 @@ describe("SendspinCore (offline)", () => {
       expect(close).toHaveBeenCalledOnce();
       expect(core._stateManager.groupState).toEqual({});
     });
+
+    it.each([
+      ["closes the connection", ["playback"], ["player@v1"], 1],
+      ["stays connected without 'playback'", [], ["player@v1"], 0],
+      ["stays connected without the player role", ["playback"], [], 0],
+    ])(
+      "%s on a stream/start format the client did not offer",
+      (_, activities, activeRoles, closes) => {
+        vi.spyOn(console, "warn").mockImplementation(() => {});
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        const internals = core as any;
+        const close = vi.spyOn(internals.transport, "close");
+        spySend(core);
+        internals.routeControl({
+          type: "server/activate",
+          payload: { activities, active_roles: activeRoles },
+        });
+
+        internals.routeControl({
+          type: "stream/start",
+          payload: {
+            server_transmitted: 0,
+            player: { ...PCM_FORMAT, sample_rate: 96000 },
+          },
+        });
+
+        expect(close).toHaveBeenCalledTimes(closes);
+        expect(core.currentFormat).toBeNull();
+      },
+    );
   });
 
   describe("teardown", () => {

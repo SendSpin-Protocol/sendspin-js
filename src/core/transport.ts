@@ -131,6 +131,7 @@ export class SendspinTransport {
       suiteId: SuiteId;
       unpairedAccess: boolean;
       pairMethods: () => SupportedPairMethods;
+      supportedRoles: () => string[];
     },
     protected cb: TransportCallbacks,
   ) {}
@@ -453,6 +454,16 @@ export class SendspinTransport {
   ): void {
     const roleViolation = activeRolesViolation(msg.payload.active_roles);
     if (roleViolation) return this.closeOnProtocolError(roleViolation);
+    const supportedRoles = this.deps.supportedRoles();
+    const unofferedRole = msg.payload.active_roles?.find(
+      (id) => !supportedRoles.includes(id),
+    );
+    if (unofferedRole !== undefined) {
+      console.warn(
+        `Sendspin: closing the connection because a non-compliant server activated ${JSON.stringify(unofferedRole)}, which this client did not offer`,
+      );
+      return this.sendGoodbyeAndClose("unauthorized");
+    }
     const result = authorizeActivate(
       this.matched!.category,
       msg.payload.activities,

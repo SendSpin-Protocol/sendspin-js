@@ -94,7 +94,8 @@ export class ApplicationRoles {
   private active = new Map<ApplicationRole, Activation>();
   private serverHello: Record<string, unknown> = {};
   private connection = 0;
-  private playback = false;
+  /** Whether 'playback' is in the current activities. */
+  playback = false;
 
   constructor(
     builtIns: ApplicationRole[],
