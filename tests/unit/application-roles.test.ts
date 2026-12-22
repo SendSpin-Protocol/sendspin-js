@@ -211,6 +211,19 @@ describe("application role registration", () => {
     expect(`${DISPLAY_V1}_support` in hello).toBe(false);
   });
 
+  it("offers the roles from client/hello, also when an app changes a role id", () => {
+    const role = makeRole(DISPLAY_V1);
+    const { internals, sendControl } = setup([role]);
+    role.id = DISPLAY_V2;
+    internals.protocolHandler.sendClientHello();
+    const offered = internals.transport.deps.supportedRoles();
+    expect(offered).toEqual(
+      sendControl.mock.calls[0][0].payload.supported_roles,
+    );
+    expect(offered).toContain(DISPLAY_V1);
+    expect(offered).not.toContain(DISPLAY_V2);
+  });
+
   it("advertises a custom version of a built-in role ahead of the built-in one", () => {
     const { route, sent } = track(
       setup([

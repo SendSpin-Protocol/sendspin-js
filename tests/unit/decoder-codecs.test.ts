@@ -536,6 +536,24 @@ describe("SendspinDecoder — FLAC (OfflineAudioContext)", () => {
     ]);
   });
 
+  it("marks the header's STREAMINFO as the last metadata block before decoding", async () => {
+    const header = new Uint8Array(42);
+    header.set([0x66, 0x4c, 0x61, 0x43, 0x00, 0, 0, 34]);
+
+    await decoder.handleBinaryMessage(
+      buildBinaryMessage(1, new Uint8Array([0xaa]).buffer),
+      {
+        ...flacFormat,
+        codec_header: Buffer.from(header).toString("base64"),
+      },
+      0,
+    );
+
+    const received = Array.from(flacDecodeCapture.received!);
+    header[4] = 0x80;
+    expect(received).toEqual([...header, 0xaa]);
+  });
+
   it("emits no chunk when decodeAudioData throws", async () => {
     flacDecodeThrows = true;
 

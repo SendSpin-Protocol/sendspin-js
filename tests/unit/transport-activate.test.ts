@@ -97,4 +97,44 @@ describe("transport server/activate active_roles", () => {
     expect(h.ws.sentBinary.length).toBe(before);
     expect(h.cb.onControlMessage).not.toHaveBeenCalled();
   });
+
+  it("closes with 'unauthorized' on an active_roles entry the client did not offer", () => {
+    const h = harness();
+    const { serverSession } = completeHandshake(h);
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const before = h.ws.sentBinary.length;
+    h.transport.handleRaw({
+      data: activate(serverSession, {
+        activities: ["playback"],
+        active_roles: ["player@v1", "color@v1"],
+      }),
+    } as MessageEvent);
+    expect(h.ws.disconnected).toBe(true);
+    expect(h.ws.sentBinary.length).toBe(before + 1);
+    const goodbye = serverSession.decrypt(h.ws.sentBinary[before]).subarray(1);
+    expect(JSON.parse(new TextDecoder().decode(goodbye))).toEqual({
+      type: "client/goodbye",
+      payload: { reason: "unauthorized" },
+    });
+    expect(h.cb.onControlMessage).not.toHaveBeenCalled();
+  });
+
+  it("prefers 'unauthorized' over refusing the pairing method when a role was not offered", () => {
+    const h = harness();
+    const { serverSession } = completeHandshake(h);
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const before = h.ws.sentBinary.length;
+    h.transport.handleRaw({
+      data: activate(serverSession, {
+        activities: ["pairing"],
+        active_roles: ["color@v1"],
+        pairing: { method: "static_pairing_code" },
+      }),
+    } as MessageEvent);
+    const goodbye = serverSession.decrypt(h.ws.sentBinary[before]).subarray(1);
+    expect(JSON.parse(new TextDecoder().decode(goodbye)).payload).toEqual({
+      reason: "unauthorized",
+    });
+    expect(h.cb.onActivateRefused).not.toHaveBeenCalled();
+  });
 });

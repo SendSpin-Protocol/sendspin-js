@@ -195,6 +195,8 @@ export class SendspinDecoder {
         const headerBytes = Uint8Array.from(atob(format.codec_header), (c) =>
           c.charCodeAt(0),
         );
+        // Audio frames follow directly, so STREAMINFO is the last metadata block.
+        headerBytes[4] |= 0x80;
         const combined = new Uint8Array(
           headerBytes.length + audioData.byteLength,
         );

@@ -100,6 +100,20 @@ export function getSupportedFormats(codecs: Codec[]): SupportedFormat[] {
   return formats;
 }
 
+/** Finds the entry a format selects. Opus formats ignore bit_depth. */
+export function findSupportedFormat(
+  supported: readonly SupportedFormat[],
+  format: Record<keyof SupportedFormat, unknown>,
+): SupportedFormat | undefined {
+  return supported.find(
+    (entry) =>
+      entry.codec === format.codec &&
+      entry.channels === format.channels &&
+      entry.sample_rate === format.sample_rate &&
+      (entry.codec === "opus" || entry.bit_depth === format.bit_depth),
+  );
+}
+
 /** Worst-case wire byte rate for a single advertised format. */
 function getWireByteRate(format: SupportedFormat): number {
   const pcmByteRate =

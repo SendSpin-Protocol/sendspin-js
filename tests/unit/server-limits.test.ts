@@ -2,6 +2,7 @@ import { describe, it, expect } from "vitest";
 import {
   activeRolesViolation,
   findLimitViolation,
+  streamFormatViolation,
 } from "../../src/core/server-limits";
 
 const ALL_ROLES = {
@@ -203,5 +204,81 @@ describe("activeRolesViolation", () => {
   it("accepts a role id of 64 bytes and rejects one of 65", () => {
     expect(activeRolesViolation(["player@v1", "_".repeat(64)])).toBeNull();
     expect(activeRolesViolation(["_".repeat(65)])).toEqual(expect.any(String));
+  });
+});
+
+describe("streamFormatViolation", () => {
+  const offered = [
+    { codec: "opus", sample_rate: 48000, channels: 2, bit_depth: 16 },
+    { codec: "flac", sample_rate: 44100, channels: 2, bit_depth: 16 },
+    { codec: "flac", sample_rate: 48000, channels: 1, bit_depth: 24 },
+    { codec: "pcm", sample_rate: 48000, channels: 2, bit_depth: 16 },
+  ];
+  // "fLaC", the block header with its last flag, and 34 bytes of STREAMINFO.
+  function flacHeader(rate = 44100, channels = 2, bits = 16): Uint8Array {
+    const header = new Uint8Array(42);
+    header.set([0x66, 0x4c, 0x61, 0x43, 0x80, 0, 0, 34]);
+    const packed = rate * 4096 + (channels - 1) * 512 + (bits - 1) * 16;
+    new DataView(header.buffer).setUint32(18, packed);
+    return header;
+  }
+  const base64 = (data: Uint8Array) => Buffer.from(data).toString("base64");
+  const flac = (header?: Uint8Array | string) => ({
+    ...offered[1],
+    codec_header: header instanceof Uint8Array ? base64(header) : header,
+  });
+  const changed = (offset: number, value: number) => {
+    const header = flacHeader();
+    header[offset] = value;
+    return header;
+  };
+
+  it("accepts each offered format", () => {
+    for (const format of [
+      offered[0],
+      flac(flacHeader()),
+      { ...offered[2], codec_header: base64(flacHeader(48000, 1, 24)) },
+      offered[3],
+    ]) {
+      expect(streamFormatViolation(format, offered)).toBeNull();
+    }
+  });
+
+  it("ignores bit_depth for opus only", () => {
+    expect(
+      streamFormatViolation({ ...offered[0], bit_depth: 24 }, offered),
+    ).toBeNull();
+    expect(
+      streamFormatViolation({ ...offered[3], bit_depth: 24 }, offered),
+    ).toMatch(/did not offer/);
+  });
+
+  it.each([
+    ["codec", { codec: "aac" }],
+    ["sample rate", { sample_rate: 44100 }],
+    ["channel count", { channels: 1 }],
+  ])("rejects a %s the client did not offer", (_, change) => {
+    expect(
+      streamFormatViolation({ ...offered[3], ...change }, offered),
+    ).toMatch(/did not offer/);
+  });
+
+  it("accepts a FLAC header without the last-metadata-block flag", () => {
+    expect(streamFormatViolation(flac(changed(4, 0)), offered)).toBeNull();
+  });
+
+  it.each<[string, Uint8Array | string | undefined]>([
+    ["missing", undefined],
+    ["not base64", "%%%"],
+    ["too short", flacHeader().slice(0, 41)],
+    ["too long", new Uint8Array([...flacHeader(), 0])],
+    ["without the fLaC marker", changed(0, 0x46)],
+    ["with another metadata block type", changed(4, 0x81)],
+    ["with another block length", changed(7, 33)],
+    ["for another sample rate", flacHeader(48000)],
+    ["for another channel count", flacHeader(44100, 1)],
+    ["for another bit depth", flacHeader(44100, 2, 24)],
+  ])("rejects a FLAC header that is %s", (_, header) => {
+    expect(streamFormatViolation(flac(header), offered)).toMatch(/FLAC/);
   });
 });

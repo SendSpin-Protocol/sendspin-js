@@ -185,6 +185,19 @@ describe("SendspinCore E2E (aiosendspin)", () => {
       expect(core!.currentFormat).not.toBeNull();
     });
 
+    it("accepts the FLAC header of a real server stream", async () => {
+      await connectCore({ codecs: ["flac"] });
+
+      await server.streamStart();
+      // The server announces the stream with its first complete FLAC block.
+      await server.sendAudio(200);
+
+      await waitFor(() => core!.currentFormat !== null, 3000);
+      expect(core!.currentFormat!.codec).toBe("flac");
+      expect(core!.currentFormat!.codec_header).toBeTruthy();
+      expect(core!.isConnected).toBe(true);
+    });
+
     it("decodes PCM audio from a real server stream", async () => {
       await connectCore();
 

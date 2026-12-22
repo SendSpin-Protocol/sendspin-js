@@ -26,6 +26,7 @@ import type { StreamHandler } from "../internal-types.js";
 import { clampVolume, type StateManager } from "./state-manager.js";
 import { TimeSyncManager } from "./time-sync-manager.js";
 import {
+  findSupportedFormat,
   getDefaultBufferCapacity,
   getSupportedFormats,
 } from "./codec-support.js";
@@ -299,6 +300,16 @@ export class ProtocolHandler {
     return this.roles.isVersionActive(id);
   }
 
+  /** Whether 'playback' is in the current activities. */
+  get playback(): boolean {
+    return this.roles.playback;
+  }
+
+  /** The roles offered in client/hello. */
+  get supportedRoles(): string[] {
+    return this.hello.payload.supported_roles;
+  }
+
   /** The player's current supported_commands. */
   get playerCommands(): ClientStatePlayer["supported_commands"] {
     return this.offerOutputDelayCommand()
@@ -570,13 +581,7 @@ export class ProtocolHandler {
     if (format === null) {
       this.formatPreference = null;
     } else {
-      const match = this.supportedFormats.find(
-        (entry) =>
-          entry.codec === format.codec &&
-          entry.channels === format.channels &&
-          entry.sample_rate === format.sample_rate &&
-          (entry.codec === "opus" || entry.bit_depth === format.bit_depth),
-      );
+      const match = findSupportedFormat(this.supportedFormats, format);
       if (!match) {
         throw new RangeError(
           `Format ${JSON.stringify(format)} is not one of the advertised supported_formats`,

@@ -1,5 +1,9 @@
-// Range and length limits the spec sets on values the client receives. A value
-// outside one is a protocol error, so the client closes the connection.
+// Range and length limits the spec sets on values the client receives, and the
+// formats it accepts. A value outside one is a protocol error, so the client
+// closes the connection.
+
+import type { SupportedFormat } from "../types.js";
+import { findSupportedFormat } from "./codec-support.js";
 
 const utf8 = new TextEncoder();
 
@@ -7,11 +11,16 @@ const utf8 = new TextEncoder();
 export const BASE64URL_32_BYTES = /^[A-Za-z0-9_-]{43}$/;
 
 const ROLE_ID_MAX_BYTES = 64;
+// "fLaC", a 4-byte metadata block header and the 34 bytes of STREAMINFO.
+const FLAC_HEADER_BYTES = 42;
+const FLAC_MARKER = 0x664c6143;
 
 type Payload = Record<string, unknown>;
 
 export interface ActiveRoles {
   isRoleActive(id: string): boolean;
+  readonly playback: boolean;
+  readonly supportedFormats: readonly SupportedFormat[];
   readonly playerCommands: readonly string[];
 }
 
@@ -52,6 +61,12 @@ export function findLimitViolation(
       return serverHelloViolation(payload);
     case "group/update":
       return groupUpdateViolation(payload);
+    case "stream/start":
+      return roles.playback &&
+        roles.isRoleActive("player@v1") &&
+        isJsonObject(payload.player)
+        ? streamFormatViolation(payload.player, roles.supportedFormats)
+        : null;
     case "stream/clear":
     case "stream/end":
       return Array.isArray(payload.roles) && payload.roles.length === 0
@@ -104,6 +119,45 @@ function groupUpdateViolation(group: Payload): string | null {
     return "a group/update group_name over 64 bytes";
   }
   return null;
+}
+
+/** Describes why the client can't play the format of a stream/start, or returns null. */
+export function streamFormatViolation(
+  player: Payload,
+  supportedFormats: readonly SupportedFormat[],
+): string | null {
+  const { codec, sample_rate, channels, bit_depth } = player;
+  const format = { codec, sample_rate, channels, bit_depth };
+  if (!findSupportedFormat(supportedFormats, format)) {
+    return `a stream/start format this client did not offer (${JSON.stringify(format)})`;
+  }
+  if (codec === "flac" && !isFlacHeaderFor(player)) {
+    return "a stream/start FLAC codec_header that is not a 42-byte header for its format";
+  }
+  return null;
+}
+
+function isFlacHeaderFor(player: Payload): boolean {
+  if (typeof player.codec_header !== "string") return false;
+  let header: Uint8Array;
+  try {
+    header = Uint8Array.from(atob(player.codec_header), (c) => c.charCodeAt(0));
+  } catch {
+    return false;
+  }
+  if (header.length !== FLAC_HEADER_BYTES) return false;
+  const view = new DataView(header.buffer);
+  // The top bit of the block header only says whether more metadata follows.
+  const blockHeader = view.getUint32(4) & 0x7fffffff;
+  // 20 bits of sample rate, 3 of channels - 1 and 5 of bit depth - 1.
+  const format = view.getUint32(18);
+  return (
+    view.getUint32(0) === FLAC_MARKER &&
+    blockHeader === FLAC_HEADER_BYTES - 8 &&
+    format >>> 12 === player.sample_rate &&
+    ((format >>> 9) & 0x07) + 1 === player.channels &&
+    ((format >>> 4) & 0x1f) + 1 === player.bit_depth
+  );
 }
 
 // Commands absent from supported_commands are ignored, so their fields stay unchecked.
