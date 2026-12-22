@@ -313,8 +313,17 @@ function onPairing(event, detail) {
 }
 
 /**
+ * Hide what the server controls while the SDK holds its output for pairing, so
+ * it can't show a false code.
+ */
+function onOutputHold(held) {
+  document.body.classList.toggle("output-held", held);
+}
+
+/**
  * Show or hide the dynamic pairing code (null = attempt ended). languages is
- * the server's spoken-code preference, absent when it sent none. In the
+ * the server's spoken-code preference, absent when it sent none. It is only used
+ * to pick a voice, since showing it would show text from the server. In the
  * qr_code format the code is a pairing token to show as a QR code.
  */
 function onPairingCode(pin, languages, format) {
@@ -330,9 +339,8 @@ function onPairingCode(pin, languages, format) {
     return;
   }
   pairingPinEl.textContent = pin === null ? "-" : codeGroups(pin).join("-");
-  pairingPinHint.textContent = languages?.length
-    ? `Enter this code into the server. Spoken preference: ${languages.join(", ")}.`
-    : "Enter this code into the server to complete pairing.";
+  pairingPinHint.textContent =
+    "Enter this code into the server to complete pairing.";
   if (pin === null) {
     // Stop mid-utterance: the attempt this PIN belonged to is over.
     if (typeof speechSynthesis !== "undefined") speechSynthesis.cancel();
@@ -838,7 +846,7 @@ async function connect() {
       },
       onDelayCommand: (delayMs) => {
         syncDelayInput.value = delayMs;
-        showToast(`Server set sync delay to ${delayMs}ms`, "info");
+        showToast("Server changed the sync delay", "info");
       },
       unpairedAccess: unpairedAccessCheckbox.checked,
       // Enables static pairing only once the field holds a complete code.
@@ -856,6 +864,7 @@ async function connect() {
         : ["digits"],
       onPairing,
       onPairingCode,
+      onOutputHold,
       onStateChange,
     };
 

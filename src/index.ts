@@ -97,6 +97,7 @@ export class SendspinPlayer {
       onStateChange: config.onStateChange,
       onPairing: config.onPairing,
       onPairingCode: config.onPairingCode,
+      onOutputHold: config.onOutputHold,
       pairingCodeOutChannels: config.pairingCodeOutChannels,
       pairingCodeFormats: config.pairingCodeFormats,
       staticPairingCode: config.staticPairingCode,
@@ -397,7 +398,7 @@ export class SendspinPlayer {
 
   /**
    * Opens a new pairing window for 5 minutes. Static and dynamic code pairing
-   * both need one. It closes on a completed pairing, cancelPairing() or
+   * both need one. It closes on a completed pairing with a code, cancelPairing() or
    * destroy(), and stays open when the connection drops.
    * After 5 wrong static codes or 20 dynamic rounds without a correct code it
    * admits no more attempts, and pairing needs a new window.

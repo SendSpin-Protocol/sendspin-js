@@ -763,12 +763,11 @@ export interface SendspinCoreConfig {
 
   /**
    * Use hardware/external volume control instead of software gain.
-   * When true, the internal gain node stays at 1.0 and volume commands
-   * are delegated to the onVolumeCommand callback. When the device volume
-   * changes through its own controls, call setVolume and setMuted with the
-   * new values so the server learns of it right away.
-   *
-   * Default: false
+   * When true, the internal gain node stays at 1.0, except while pairing holds
+   * the output (see onOutputHold), and volume commands are delegated to the
+   * onVolumeCommand callback. When the device volume changes through its own
+   * controls, call setVolume and setMuted with the new values so the server
+   * learns of it right away.
    */
   useHardwareVolume?: boolean;
 
@@ -822,6 +821,8 @@ export interface SendspinCoreConfig {
   /**
    * Callback for pairing lifecycle events. "pending" means the attempt is
    * waiting for openPairingWindow().
+   * detail says why an attempt was "aborted". A reason from the server that the
+   * spec does not define is passed as "unknown".
    */
   onPairing?: (
     event: "pending" | "started" | "finalized" | "aborted",
@@ -831,12 +832,15 @@ export interface SendspinCoreConfig {
   /**
    * Setting it turns on dynamic code pairing. Attempts wait for
    * openPairingWindow(), so no code appears before that.
+   * While a window is open the SDK silences its own audio, and onOutputHold
+   * tells the app to stop everything else a server controls.
    * Called with a code to show or speak to the operator, who enters it on the
    * server. Called again with the same code in each new round after a wrong
    * entry, so speak it again then.
    * Called with null when the attempt ends, so hide the code then.
    * languages lists the operator's preferred languages for speaking it, most
-   * preferred first, if the server sent any.
+   * preferred first, if the server sent any. Don't show it, since the server
+   * could write a false code there.
    * format is set with every code. For "digits" the code is 6 digits. For
    * "qr_code" it is a pairing token to render as a QR code.
    * Avoid setting both this and staticPairingCode.
@@ -846,6 +850,20 @@ export interface SendspinCoreConfig {
     languages?: string[],
     format?: PairCodeFormat,
   ) => void;
+
+  /**
+   * Called with true when server-driven output must stop for pairing, and with
+   * false when it may resume. Output is held while a pairing window is open or
+   * an attempt it admitted is running, and only if onPairingCode is set.
+   * Hide everything a server controls, so it can't present a false code:
+   * artwork, titles, the group name, the stream format, lyrics, visualizers,
+   * output of application roles and the system's media controls. Show only the
+   * pairing state.
+   * The SDK silences its own audio. An app that plays the audio of a
+   * SendspinCore itself must silence that too.
+   * It can last several minutes, so offer a button that calls cancelPairing().
+   */
+  onOutputHold?: (held: boolean) => void;
 
   /**
    * How the app presents the pairing code. Default ["display"].

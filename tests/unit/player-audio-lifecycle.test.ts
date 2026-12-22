@@ -5,8 +5,14 @@ class FakeAudioContext {
   state: "running" | "suspended" | "closed" = "running";
   currentTime = 0;
   destination = {};
+  gain = {
+    value: 1,
+    setTargetAtTime(target: number) {
+      this.value = target;
+    },
+  };
   createGain() {
-    return { gain: { value: 1, setTargetAtTime() {} }, connect() {} };
+    return { gain: this.gain, connect() {} };
   }
   suspend() {
     this.state = "suspended";
@@ -64,6 +70,33 @@ describe("SendspinPlayer audio lifecycle", () => {
     player.destroy("user_request");
 
     expect(contexts[0].state).toBe("closed");
+  });
+
+  it("silences audio and calls onOutputHold while a pairing window is open", async () => {
+    const onOutputHold = vi.fn();
+    const onStateChange = vi.fn();
+    const player = new SendspinPlayer({
+      webSocket: {} as never,
+      storage: null,
+      onPairingCode: () => undefined,
+      onOutputHold,
+      onStateChange,
+    });
+    await player.unlock();
+    const target = () => contexts[0].gain.value;
+    expect(target()).toBe(1);
+
+    player.openPairingWindow();
+    expect(target()).toBe(0);
+    expect(onOutputHold).toHaveBeenLastCalledWith(true);
+    expect([player.volume, player.muted]).toEqual([100, false]);
+    expect(onStateChange).not.toHaveBeenCalled();
+
+    player.disconnect("user_request");
+    expect(target()).toBe(0);
+    player.destroy();
+    expect(target()).toBe(1);
+    expect(onOutputHold.mock.calls).toEqual([[true], [false]]);
   });
 
   it("closes an open pairing window on destroy", () => {

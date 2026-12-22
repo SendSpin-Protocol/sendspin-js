@@ -52,6 +52,20 @@ const STATIC_FAILURE_LIMIT = 5;
 /** Dynamic pairing code rounds that exhaust a pairing window. */
 const ROUND_LIMIT = 20;
 
+const ABORT_REASONS: Record<PairAbortReason, true> = {
+  attempt_timeout: true,
+  concurrent_attempt: true,
+  method_not_supported: true,
+  pairing_code_mismatch: true,
+  user_cancelled: true,
+};
+
+function isAbortReason(reason: unknown): reason is PairAbortReason {
+  return (
+    typeof reason === "string" && Object.keys(ABORT_REASONS).includes(reason)
+  );
+}
+
 const CODE_METHODS: readonly PairMethod[] = [
   "dynamic_pairing_code",
   "static_pairing_code",
@@ -134,6 +148,8 @@ export interface PairingDeps {
   /** Where the operator finds the Pairing PSK. Omitted when unset. */
   pairingPskLocations?: PairSecretLocation[];
   onEvent?(e: PairingEvent, detail?: string): void;
+  /** Called when all server-driven output must stop (true) or may resume (false). */
+  onOutputHold?(held: boolean): void;
 }
 
 export class PairingManager {
@@ -151,6 +167,7 @@ export class PairingManager {
    * there even after that window closed, so a new one adds no tries at its code.
    */
   private attemptWindow: PairingWindow | null = null;
+  private outputHeld = false;
   /** The CPace sid for the current PIN attempt (for PSK wrapping). */
   private currentSid: Uint8Array | null = null;
   /** Pairing server/activate messages received since the last Noise handshake. */
@@ -216,20 +233,37 @@ export class PairingManager {
    * immediately.
    */
   openPairingWindow(): void {
-    this.closeWindow();
+    if (this.windowTimer) clearTimeout(this.windowTimer);
     this.openWindow = {
       expiresAt: Date.now() + WINDOW_LIFETIME_MS,
       staticFailures: 0,
       dynamicRounds: 0,
     };
     this.windowTimer = setTimeout(() => this.closeWindow(), WINDOW_LIFETIME_MS);
-    if (this.phase === "held-back") this.startAttempt();
+    this.updateOutputHold();
+    // The callback above may have closed the window again.
+    if (this.phase === "held-back" && !this.isHeldBack()) this.startAttempt();
   }
 
   private closeWindow(): void {
     this.openWindow = null;
     if (this.windowTimer) clearTimeout(this.windowTimer);
     this.windowTimer = null;
+    this.updateOutputHold();
+  }
+
+  /**
+   * A client that offers the dynamic pairing code stops all server-driven
+   * output while a window is open or an attempt it admitted is running, so a
+   * server can't show or play a code of its own.
+   */
+  private updateOutputHold(): void {
+    const held =
+      this.deps.onPairingCode !== null &&
+      (this.openWindow !== null || this.attemptWindow !== null);
+    if (held === this.outputHeld) return;
+    this.outputHeld = held;
+    this.deps.onOutputHold?.(held);
   }
 
   /**
@@ -393,20 +427,31 @@ export class PairingManager {
     if (this.phase === "idle") return this.strayMessage();
     if (this.phase !== "await-finalize" || !this.pendingPsk) return this.fail();
     this.deps.pskStore.replaceLongTerm(this.pendingPsk, this.deps.serverId());
+    // Pairing with the token never used the window, so it must not end the hold
+    // while the operator waits for a code. After a code attempt, the attempt
+    // still holds the output here, so the code is hidden first.
+    if (this.attemptWindow) this.closeWindow();
     this.clearAttempt();
-    this.closeWindow();
     this.deps.onEvent?.("finalized");
   }
 
   /**
    * Inbound pair/abort from the server: discard the attempt. The sender closes
    * the connection when needed, so the receiver keeps it open. A pair/abort for
-   * an already-ended attempt has no effect.
+   * an already-ended attempt has no effect. The app shows the reason during the
+   * output hold, so text the spec does not define is not passed on.
    */
-  onAbort(reason: string): void {
+  onAbort(reason: unknown): void {
     if (this.phase === "idle" && !this.pendingPsk) return;
     this.clearAttempt();
-    this.deps.onEvent?.("aborted", reason);
+    if (isAbortReason(reason)) return this.deps.onEvent?.("aborted", reason);
+    // Serializing a deeply nested value can throw, so only log text.
+    const shown =
+      typeof reason === "string" ? JSON.stringify(reason) : typeof reason;
+    console.warn(
+      `Sendspin: server aborted pairing with the undefined reason ${shown}, so the server is non-compliant.`,
+    );
+    this.deps.onEvent?.("aborted", "unknown");
   }
 
   /**
@@ -554,9 +599,7 @@ export class PairingManager {
   private clearAttempt(): void {
     if (this.attemptTimer) clearTimeout(this.attemptTimer);
     this.attemptTimer = null;
-    if (this.method && CODE_METHODS.includes(this.method)) {
-      this.deps.onPairingCode?.(null);
-    }
+    const hadCode = this.method !== null && CODE_METHODS.includes(this.method);
     this.pendingPsk = null;
     this.phase = "idle";
     this.method = null;
@@ -568,6 +611,12 @@ export class PairingManager {
     this.code = null;
     this.prs = null;
     this.round = 0;
+    try {
+      if (hadCode) this.deps.onPairingCode?.(null);
+    } finally {
+      // An error in the app must not leave the output silent.
+      this.updateOutputHold();
+    }
   }
 
   /**

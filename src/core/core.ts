@@ -180,6 +180,11 @@ export class SendspinCore implements StreamHandler {
         if (e === "finalized") this.protocolHandler.sendStateUpdate();
         this.config.onPairing?.(e, d);
       },
+      onOutputHold: (held) => {
+        this.stateManager.outputHeld = held;
+        this._onVolumeUpdate?.();
+        this.config.onOutputHold?.(held);
+      },
     });
 
     const helloContext = {
@@ -256,7 +261,7 @@ export class SendspinCore implements StreamHandler {
       return this.pairing.onPairFinalize();
     if (msg.type === "pair/abort") {
       return this.pairing.onAbort(
-        ((msg.payload ?? {}) as { reason?: string }).reason ?? "",
+        ((msg.payload ?? {}) as { reason?: unknown }).reason ?? "",
       );
     }
     this.protocolHandler.handleServerMessage(msg as never, receivedAtUs);
