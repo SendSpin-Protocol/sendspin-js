@@ -906,6 +906,56 @@ describe("AudioScheduler replacing audio without losing any", () => {
     expect(afterGap.started!).toBeCloseTo(third.started! + 0.1, 6);
     expect(afterGap.offset).toBeCloseTo(0.05, 6);
   });
+
+  it("continues after the placed audio when a resync drops the resent chunk", () => {
+    const h = setup();
+    const base = nowUs() + 1_000_000;
+    const half = SAMPLE_RATE / 20;
+    h.scheduler.handleDecodedChunk(makeChunk(base, 0));
+    h.scheduler.handleDecodedChunk(makeChunk(base + 100_000, 0, half));
+    h.scheduler.processAudioQueue();
+    // Past the startup grace, so the resend may replace placed audio.
+    nowMsValue += 1_010;
+    h.ctx.currentTime += 1.01;
+    // Playback is 10 ms late, so the first chunk outlasts its resent half.
+    h.tf.clientOffsetUs = -10_000;
+    h.scheduler.handleDecodedChunk(makeChunk(base + 50_000, 0, half));
+    h.scheduler.processAudioQueue();
+
+    const sources = played(h);
+    expect(sources).toHaveLength(2);
+    expect(sources[1].start).toBeCloseTo(sources[0].end, 6);
+  });
+
+  it("does not repeat kept audio when a resent chunk waits during a cutover", () => {
+    const h = setup({ syncDelayMs: 140 });
+    const base = nowUs();
+    for (const ms of [190, 290]) {
+      h.scheduler.handleDecodedChunk(makeChunk(base + ms * 1000, 0));
+    }
+    h.scheduler.processAudioQueue();
+    h.scheduler.handleDecodedChunk(makeChunk(base + 190_000, 0));
+
+    h.scheduler.setSyncDelay(1);
+
+    const sources = played(h);
+    expect(sources).toHaveLength(2);
+  });
+
+  it("plays an earlier chunk that arrives after later audio was placed", () => {
+    const h = setup();
+    const base = nowUs();
+    h.scheduler.handleDecodedChunk(makeChunk(base + 500_000, 0));
+    h.scheduler.processAudioQueue();
+    h.scheduler.handleDecodedChunk(makeChunk(base + 100_000, 0));
+    h.scheduler.processAudioQueue();
+
+    expect(h.ctx.startedSources).toHaveLength(2);
+    const [later, earlier] = h.ctx.startedSources;
+    expect(later.stopped).toBeNull();
+    expect(earlier.started!).toBeCloseTo(later.started! - 0.4, 6);
+    expect(earlier.offset).toBe(0);
+  });
 });
 
 describe("AudioScheduler cut requeue ordering", () => {
