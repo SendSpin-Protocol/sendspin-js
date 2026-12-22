@@ -7,7 +7,6 @@ import type {
   PairMethod,
   PairOutChannel,
   PairSecretLocation,
-  SendspinStorage,
   SupportedPairMethods,
 } from "../types.js";
 import { CPace, CPaceError, SHARE_SIZE, TAG_SIZE } from "./pake/cpace.js";
@@ -48,19 +47,30 @@ const CPACE_AD_B = utf8("client");
 const ATTEMPT_TIMEOUT_MS = 120_000;
 /** Lifetime of a pairing window, from the gesture. */
 const WINDOW_LIFETIME_MS = 300_000;
-/** A pairing window closes on this many failed server_kc verifications. */
-const WINDOW_FAILURE_LIMIT = 5;
-/** Rounds since the last verified server_kc that hold dynamic attempts back. */
+/** Failed static pairing code attempts that exhaust a pairing window. */
+const STATIC_FAILURE_LIMIT = 5;
+/** Dynamic pairing code rounds that exhaust a pairing window. */
 const ROUND_LIMIT = 20;
-/** Persisted round count (dynamic pairing code only, not partitioned by server). */
-const ROUNDS_STORAGE_KEY = "sendspin-pair-failures";
-/** Field of the stored round count, kept as earlier releases wrote it. */
-const ROUNDS_FIELD = "dynamic_pin";
 
 const CODE_METHODS: readonly PairMethod[] = [
   "dynamic_pairing_code",
   "static_pairing_code",
 ];
+
+/** An operator gesture that admits pairing code attempts, with what it has used up. */
+interface PairingWindow {
+  staticFailures: number;
+  /** Rounds whose code was shown, except one with a verified server_kc. */
+  dynamicRounds: number;
+}
+
+/** An exhausted window stays open but admits no further attempts. */
+function isExhausted(pairingWindow: PairingWindow): boolean {
+  return (
+    pairingWindow.staticFailures >= STATIC_FAILURE_LIMIT ||
+    pairingWindow.dynamicRounds >= ROUND_LIMIT
+  );
+}
 
 /** Only advertise a locations hint the integrator actually configured. */
 function withLocations(locations?: PairSecretLocation[]): {
@@ -103,8 +113,6 @@ export interface PairingDeps {
    * empty AD). key is K_wrap. Returns the 48-byte wrapped value.
    */
   aeadSeal(key: Uint8Array, plaintext: Uint8Array): Uint8Array;
-  /** Persists the dynamic pairing code round count. Null = in-memory only. */
-  storage: SendspinStorage | null;
   /** Enables dynamic_pairing_code: surfaces the code (null = attempt ended, hide it). */
   onPairingCode:
     | ((
@@ -134,11 +142,13 @@ export class PairingManager {
   private nonceB: Uint8Array | null = null;
   private attemptTimer: ReturnType<typeof setTimeout> | null = null;
   private windowTimer: ReturnType<typeof setTimeout> | null = null;
-  /** Whether the operator's pairing-window gesture is currently live. */
-  private windowOpen = false;
-  /** Whether the open window carried an attempt on the current connection. */
-  private windowBound = false;
-  private windowFailures = 0;
+  /** The open pairing window, which survives a dropped connection. */
+  private openWindow: PairingWindow | null = null;
+  /**
+   * The window the running pairing code attempt started in. The attempt counts
+   * there even after that window closed, so a new one adds no tries at its code.
+   */
+  private attemptWindow: PairingWindow | null = null;
   /** The CPace sid for the current PIN attempt (for PSK wrapping). */
   private currentSid: Uint8Array | null = null;
   /** Pairing server/activate messages received since the last Noise handshake. */
@@ -155,8 +165,6 @@ export class PairingManager {
   private prs: Uint8Array | null = null;
   /** The current round of the attempt, 0 before its first server/pair-init. */
   private round = 0;
-  /** Dynamic pairing code rounds since the last verified server_kc, persisted. */
-  private rounds: number;
   /** Set once the client sends pair/abort, until the next server/activate. */
   private discardStray = false;
 
@@ -179,7 +187,6 @@ export class PairingManager {
         "qr_code in pairingCodeFormats needs display in pairingCodeOutChannels",
       );
     }
-    this.rounds = this.loadRounds();
   }
 
   /** The pairing methods to advertise in client/hello. */
@@ -202,42 +209,19 @@ export class PairingManager {
   }
 
   /**
-   * Whether dynamic pairing code attempts are held back at the round limit.
-   * The method stays offered, and attempts wait for releasePairingHold().
-   */
-  isRoundLimitReached(): boolean {
-    return this.rounds >= ROUND_LIMIT;
-  }
-
-  /**
-   * Operator action that releases dynamic pairing code attempts held back at
-   * the round limit and resets the round count. Has no effect while an
-   * attempt is running.
-   */
-  releasePairingHold(): void {
-    if (!this.isRoundLimitReached()) return;
-    if (this.phase !== "idle" && this.phase !== "held-back") return;
-    this.resetRounds();
-    if (this.phase === "held-back" && !this.isHeldBack()) this.startAttempt();
-  }
-
-  /**
-   * Operator gesture that opens the pairing window for about 5 minutes. If an
-   * attempt is already waiting on it the attempt starts immediately.
+   * Operator gesture that opens a new pairing window for about 5 minutes. If a
+   * pairing code attempt is already waiting for it, the attempt starts
+   * immediately.
    */
   openPairingWindow(): void {
-    // Keep the binding, since an attempt may be running on this connection.
-    if (this.windowTimer) clearTimeout(this.windowTimer);
-    this.windowOpen = true;
-    this.windowFailures = 0;
+    this.closeWindow();
+    this.openWindow = { staticFailures: 0, dynamicRounds: 0 };
     this.windowTimer = setTimeout(() => this.closeWindow(), WINDOW_LIFETIME_MS);
-    if (this.phase === "held-back" && !this.isHeldBack()) this.startAttempt();
+    if (this.phase === "held-back") this.startAttempt();
   }
 
   private closeWindow(): void {
-    this.windowOpen = false;
-    this.windowBound = false;
-    this.windowFailures = 0;
+    this.openWindow = null;
     if (this.windowTimer) clearTimeout(this.windowTimer);
     this.windowTimer = null;
   }
@@ -296,12 +280,14 @@ export class PairingManager {
   }
 
   /**
-   * Whether the selected method withholds client/pair-init: static pairing
-   * code until a window is open, dynamic pairing code at the round limit.
+   * Whether the selected method withholds client/pair-init. Both pairing code
+   * methods wait for an open window that is not exhausted.
    */
   private isHeldBack(): boolean {
-    if (this.method === "static_pairing_code") return !this.windowOpen;
-    return this.method === "dynamic_pairing_code" && this.isRoundLimitReached();
+    return (
+      CODE_METHODS.includes(this.method!) &&
+      (this.openWindow === null || isExhausted(this.openWindow))
+    );
   }
 
   /** server/pair-init: begins a round, carrying the server's nonce in the first. */
@@ -326,8 +312,7 @@ export class PairingManager {
     }
     this.round += 1;
     // Count the round before the code is shown, so an emitted code always counts.
-    this.rounds += 1;
-    this.saveRounds();
+    this.attemptWindow!.dynamicRounds += 1;
     this.currentSid = this.sid(h, this.attemptIndex, this.round);
     this.cpace = CPace.start({
       role: "responder",
@@ -368,18 +353,19 @@ export class PairingManager {
     if (!this.cpace.verify(serverKc)) {
       if (
         this.method === "dynamic_pairing_code" &&
-        !this.isRoundLimitReached()
+        !isExhausted(this.attemptWindow!)
       ) {
         return this.retry();
       }
       if (this.method === "static_pairing_code") {
-        this.windowFailures += 1;
-        if (this.windowFailures >= WINDOW_FAILURE_LIMIT) this.closeWindow();
+        this.attemptWindow!.staticFailures += 1;
       }
       return this.abort("pairing_code_mismatch");
     }
-    // Reset on a verified server_kc, whether or not the attempt finalizes.
-    if (this.method === "dynamic_pairing_code") this.resetRounds();
+    // This round did not fail, whether or not the attempt finalizes.
+    if (this.method === "dynamic_pairing_code") {
+      this.attemptWindow!.dynamicRounds -= 1;
+    }
     const confirm: { client_kc: string; wrapped_nonce_B?: string } = {
       client_kc: base64urlEncode(this.cpace.tag()),
     };
@@ -414,13 +400,10 @@ export class PairingManager {
     this.deps.onEvent?.("aborted", reason);
   }
 
-  /** Close a pairing window bound to the dropped connection, then reset. */
-  onConnectionClosed(): void {
-    if (this.windowBound) this.closeWindow();
-    this.reset();
-  }
-
-  /** Discard any in-flight pairing state and the activate counter (on handshake/close). */
+  /**
+   * Discard any in-flight pairing state and the activate counter (on
+   * handshake/close). An open pairing window stays open with its counts.
+   */
   reset(): void {
     this.clearAttempt();
     this.discardStray = false;
@@ -428,9 +411,8 @@ export class PairingManager {
     this.attemptIndex = 0;
   }
 
-  /** Send client/pair-init. A static attempt binds the window to this connection. */
+  /** Send client/pair-init. A pairing code attempt belongs to the open window. */
   private startAttempt(): void {
-    if (this.method === "static_pairing_code") this.windowBound = true;
     this.armAttemptTimer();
     if (this.method === "pairing_psk") {
       this.deps.sendControl({
@@ -443,7 +425,7 @@ export class PairingManager {
       this.deps.onEvent?.("started");
       return;
     }
-    this.deps.onEvent?.("started");
+    this.attemptWindow = this.openWindow;
     if (this.method === "dynamic_pairing_code") {
       this.nonceB = generateNonce();
       this.phase = "await-init";
@@ -454,6 +436,7 @@ export class PairingManager {
           commit_B: base64urlEncode(commitNonce(this.nonceB)),
         },
       });
+      this.deps.onEvent?.("started");
       return;
     }
     const h = this.deps.handshakeHash();
@@ -470,6 +453,7 @@ export class PairingManager {
       type: "client/pair-init",
       payload: { pairing_index: this.attemptIndex },
     });
+    this.deps.onEvent?.("started");
   }
 
   /** Ask for another round, keeping the attempt, its code and its timer. */
@@ -567,6 +551,7 @@ export class PairingManager {
     this.pendingPsk = null;
     this.phase = "idle";
     this.method = null;
+    this.attemptWindow = null;
     this.cpace = null;
     this.currentSid = null;
     this.nonceB = null;
@@ -595,28 +580,5 @@ export class PairingManager {
     } catch {
       return null;
     }
-  }
-
-  private loadRounds(): number {
-    try {
-      const raw = this.deps.storage?.getItem(ROUNDS_STORAGE_KEY);
-      if (!raw) return 0;
-      const stored = JSON.parse(raw) as Record<string, number | undefined>;
-      return stored[ROUNDS_FIELD] ?? 0;
-    } catch {
-      return 0;
-    }
-  }
-
-  private saveRounds(): void {
-    this.deps.storage?.setItem(
-      ROUNDS_STORAGE_KEY,
-      JSON.stringify({ [ROUNDS_FIELD]: this.rounds }),
-    );
-  }
-
-  private resetRounds(): void {
-    this.rounds = 0;
-    this.saveRounds();
   }
 }

@@ -267,6 +267,8 @@ export class SendspinPlayer {
    */
   destroy(reason?: GoodbyeReason): void {
     this.disconnect(reason);
+    // An open pairing window outlives a disconnect.
+    this.core.cancelPairing();
     this.scheduler.close();
   }
 
@@ -394,13 +396,13 @@ export class SendspinPlayer {
   }
 
   /**
-   * Opens the pairing window for 5 minutes. It admits pairing attempts on
-   * the connection that carries its first, and closes on a completed pairing,
-   * the fifth wrong code, a drop of that connection, or cancelPairing().
+   * Opens a new pairing window for 5 minutes. Static and dynamic code pairing
+   * both need one. It closes on a completed pairing, cancelPairing() or
+   * destroy(), and stays open when the connection drops.
+   * After 5 wrong static codes or 20 dynamic rounds without a correct code it
+   * admits no more attempts, and pairing needs a new window.
    * Call it only when the user presses a pairing button on the device, never
-   * because the server asked.
-   * Static code pairing always needs it.
-   * onPairing("pending") fires while an attempt waits for it.
+   * because the server asked or onPairing("pending") fired.
    */
   openPairingWindow(): void {
     this.core.openPairingWindow();
@@ -409,22 +411,6 @@ export class SendspinPlayer {
   /** Close the pairing window and cancel an in-progress attempt with pair/abort user_cancelled. */
   cancelPairing(): void {
     this.core.cancelPairing();
-  }
-
-  /**
-   * Releases dynamic code pairing after 20 rounds without a correct code and
-   * resets the count.
-   * Call it only when the user acts on the device, never because the server
-   * asked. It has no effect while an attempt is running.
-   * onPairing("pending") fires while an attempt waits for it.
-   */
-  releasePairingHold(): void {
-    this.core.releasePairingHold();
-  }
-
-  /** Whether dynamic code pairing is held back after 20 rounds without a correct code. */
-  isRoundLimitReached(): boolean {
-    return this.core.isRoundLimitReached();
   }
 
   // Get current correction mode

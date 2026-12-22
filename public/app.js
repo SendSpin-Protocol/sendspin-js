@@ -89,8 +89,6 @@ const pairingPskLocationInputs = document.querySelectorAll(
 const pinSpeakerInput = document.getElementById("pin-speaker");
 const pinQrInput = document.getElementById("pin-qr");
 const openPairingWindowBtn = document.getElementById("open-pairing-window");
-const roundLimitEl = document.getElementById("round-limit");
-const releasePairingHoldBtn = document.getElementById("release-pairing-hold");
 
 // Status elements
 const connectionStatus = document.getElementById("connection-status");
@@ -267,7 +265,6 @@ function resetStatusDisplay() {
   pairingPinGroup.hidden = true;
   pairingPendingGroup.hidden = true;
   pairingPinEl.textContent = "-";
-  roundLimitEl.textContent = "-";
 }
 
 /**
@@ -276,7 +273,6 @@ function resetStatusDisplay() {
 function updatePairingDisplay() {
   clientIdEl.textContent = player.clientId;
   pairingTokenEl.textContent = player.pairingToken;
-  updateRoundLimitDisplay();
 }
 
 function isValidStaticPin(pin) {
@@ -297,14 +293,6 @@ function selectedLocations(inputs) {
 }
 
 /**
- * Show whether dynamic pairing is held back at the round limit.
- */
-function updateRoundLimitDisplay() {
-  if (!player) return;
-  roundLimitEl.textContent = player.isRoundLimitReached() ? "yes" : "no";
-}
-
-/**
  * Handle Pairing PSK lifecycle events from the SDK
  */
 function onPairing(event, detail) {
@@ -312,7 +300,7 @@ function onPairing(event, detail) {
   pairingPendingGroup.hidden = event !== "pending";
   if (event === "pending") {
     pairingStatusEl.textContent = "awaiting operator...";
-    showToast("Pairing needs an operator action", "info");
+    showToast("Open the pairing window to continue", "info");
   } else if (event === "started") {
     pairingStatusEl.textContent = "pairing...";
   } else if (event === "finalized") {
@@ -322,7 +310,6 @@ function onPairing(event, detail) {
     pairingStatusEl.textContent = `aborted (${detail ?? "unknown"})`;
     showToast(`Pairing aborted: ${detail ?? "unknown"}`, "error");
   }
-  updateRoundLimitDisplay();
 }
 
 /**
@@ -906,6 +893,7 @@ async function connect() {
     showToast(`Connection failed: ${error.message}`, "error");
     updateConnectionUI(false);
     if (player) {
+      player.cancelPairing();
       player.disconnect("user_request");
       idlePlayer = player;
     }
@@ -923,6 +911,8 @@ function disconnect() {
   }
 
   if (player) {
+    // An open pairing window outlives a disconnect.
+    player.cancelPairing();
     player.disconnect("user_request");
     idlePlayer = player;
     player = null;
@@ -1205,15 +1195,7 @@ function init() {
       return;
     }
     player.openPairingWindow();
-    showToast("Pairing window open (~5 minutes)", "info");
-  });
-  releasePairingHoldBtn.addEventListener("click", () => {
-    if (!player) {
-      showToast("Connect first", "error");
-      return;
-    }
-    player.releasePairingHold();
-    updateRoundLimitDisplay();
+    showToast("Pairing window open for 5 minutes", "info");
   });
   cancelPairingBtn.addEventListener("click", () => {
     if (!player) return;

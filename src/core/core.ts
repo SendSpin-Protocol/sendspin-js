@@ -75,7 +75,7 @@ export class SendspinCore implements StreamHandler {
   constructor(config: SendspinCoreConfig) {
     if (!config.storage) {
       console.warn(
-        "Sendspin: no storage provided, so the identity, Pairing PSK, paired servers and pairing round count are kept in memory only and reset on reload.",
+        "Sendspin: no storage provided, so the identity, Pairing PSK and paired servers are kept in memory only and reset on reload.",
       );
     }
     this.identity = Identity.loadOrCreate(config.storage ?? null);
@@ -169,7 +169,6 @@ export class SendspinCore implements StreamHandler {
           new Uint8Array(0),
           plaintext,
         ),
-      storage: config.storage ?? null,
       onPairingCode: config.onPairingCode ?? null,
       pairingCodeOutChannels: config.pairingCodeOutChannels,
       pairingCodeFormats: config.pairingCodeFormats,
@@ -277,7 +276,7 @@ export class SendspinCore implements StreamHandler {
     this.handshakeInfo = null;
     this.protocolHandler.stopTimeSync();
     this.protocolHandler.resetActivation();
-    this.pairing.onConnectionClosed();
+    this.pairing.reset();
     this.stateManager.clearConnectionState();
     // Stop periodic state-update sends so they don't spam
     // "WebSocket not connected" warnings after the transport is gone.
@@ -609,8 +608,9 @@ export class SendspinCore implements StreamHandler {
   }
 
   /**
-   * Operator gesture that opens the pairing window for about 5 minutes. Static
-   * pairing code attempts need an open window.
+   * Operator gesture that opens a new pairing window for about 5 minutes. Both
+   * pairing code methods need one. It outlives a disconnect, so call
+   * cancelPairing() before dropping the core.
    */
   openPairingWindow(): void {
     this.pairing.openPairingWindow();
@@ -619,16 +619,6 @@ export class SendspinCore implements StreamHandler {
   /** Close the pairing window and cancel an in-progress attempt with pair/abort user_cancelled. */
   cancelPairing(): void {
     this.pairing.cancelPairing();
-  }
-
-  /** Operator action that releases dynamic pairing code attempts held back at the round limit. */
-  releasePairingHold(): void {
-    this.pairing.releasePairingHold();
-  }
-
-  /** Whether dynamic pairing code attempts are held back at the 20-round limit. */
-  isRoundLimitReached(): boolean {
-    return this.pairing.isRoundLimitReached();
   }
 
   get timeSyncInfo(): { synced: boolean; offset: number; error: number } {

@@ -718,9 +718,8 @@ export interface SendspinCoreConfig {
 
   /**
    * Storage for persisting SDK state: the identity key, the Pairing PSK,
-   * paired server keys, the pairing round count, cached output latency,
-   * the output delay, and the volume and mute state. Keys are stored as plain
-   * text.
+   * paired server keys, cached output latency, the output delay, and the
+   * volume and mute state. Keys are stored as plain text.
    * SendspinCore persists only when this is provided. SendspinPlayer defaults
    * it to localStorage. Pass null to disable persistence.
    */
@@ -802,7 +801,7 @@ export interface SendspinCoreConfig {
 
   /**
    * Callback for pairing lifecycle events. "pending" means the attempt is
-   * held back, waiting for openPairingWindow() or releasePairingHold().
+   * waiting for openPairingWindow().
    */
   onPairing?: (
     event: "pending" | "started" | "finalized" | "aborted",
@@ -810,7 +809,8 @@ export interface SendspinCoreConfig {
   ) => void;
 
   /**
-   * Setting it turns on dynamic code pairing.
+   * Setting it turns on dynamic code pairing. Attempts wait for
+   * openPairingWindow(), so no code appears before that.
    * Called with a code to show or speak to the operator, who enters it on the
    * server. Called again with the same code in each new round after a wrong
    * entry, so speak it again then.
