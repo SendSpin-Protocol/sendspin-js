@@ -303,8 +303,9 @@ export class ProtocolHandler {
     return this.roles.playback;
   }
 
+  /** The roles offered in client/hello. */
   get supportedRoles(): string[] {
-    return this.roles.supportedRoles;
+    return this.hello.payload.supported_roles;
   }
 
   /** The player's current supported_commands. */
