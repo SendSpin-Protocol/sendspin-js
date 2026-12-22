@@ -37,6 +37,10 @@ const STATE_UPDATE_INTERVAL = 5000; // 5 seconds
 
 const DEFAULT_REQUIRED_LEAD_TIME_MS = 250;
 const DEFAULT_MIN_BUFFER_MS = 250;
+const MAX_MIN_BUFFER_MS = 5000;
+const MAX_TEXT_BYTES = 64;
+const MAX_HELLO_BYTES = 16384;
+const MAX_HELLO_DEPTH = 10;
 
 const PLAYER_COMMANDS = ["volume", "mute", "set_output_delay"] as const;
 const AUDIO_CHUNK_TYPE = 4;
@@ -44,11 +48,57 @@ const AUDIO_CHUNK_TYPE = 4;
 type ClientStatePlayer = NonNullable<ClientState["payload"]["player"]>;
 type PlayerCommand = ServerCommand["payload"]["player"];
 
-function toBufferMs(value: number, name: string): number {
+function toBufferMs(value: number, name: string, max = Infinity): number {
   if (!isFinite(value) || value < 0) {
     throw new RangeError(`${name} must be a non-negative finite number`);
   }
+  if (value > max) {
+    throw new RangeError(`${name} must be at most ${max}, got ${value}`);
+  }
   return Math.round(value);
+}
+
+const utf8 = new TextEncoder();
+
+function truncateUtf8(text: string): string;
+function truncateUtf8(text: string | undefined): string | undefined;
+function truncateUtf8(text: string | undefined): string | undefined {
+  if (text === undefined) return undefined;
+  const bytes = utf8.encode(text);
+  if (bytes.length <= MAX_TEXT_BYTES) return text;
+  let end = MAX_TEXT_BYTES;
+  // Step back over UTF-8 continuation bytes to the start of the cut character.
+  while ((bytes[end] & 0xc0) === 0x80) end--;
+  return new TextDecoder("utf-8", { ignoreBOM: true }).decode(
+    bytes.subarray(0, end),
+  );
+}
+
+// The root is level 1 and each nested object or array adds one.
+function nestsDeeperThan(value: unknown, levels: number): boolean {
+  if (typeof value !== "object" || value === null) return false;
+  if (levels === 0) return true;
+  return Object.values(value).some((child) =>
+    nestsDeeperThan(child, levels - 1),
+  );
+}
+
+// Returns a copy, so later changes to a support object cannot reach the wire.
+function checkedHello(hello: ClientHello): ClientHello {
+  const json = JSON.stringify(hello);
+  const bytes = utf8.encode(json).length;
+  if (bytes > MAX_HELLO_BYTES) {
+    throw new RangeError(
+      `client/hello is ${bytes} bytes of UTF-8 JSON, over the ${MAX_HELLO_BYTES} bytes the spec allows. Shrink the application role support objects.`,
+    );
+  }
+  const copy = JSON.parse(json) as ClientHello;
+  if (nestsDeeperThan(copy, MAX_HELLO_DEPTH)) {
+    throw new RangeError(
+      `client/hello nests deeper than the ${MAX_HELLO_DEPTH} levels the spec allows. Flatten the application role support objects.`,
+    );
+  }
+  return copy;
 }
 
 export interface MessageSender {
@@ -99,6 +149,7 @@ export class ProtocolHandler {
   private newConnection = true;
   private skipHardwareRead = false;
   private lastSentState: string | null = null;
+  private readonly hello: ClientHello;
 
   constructor(
     private sender: MessageSender,
@@ -108,10 +159,10 @@ export class ProtocolHandler {
     private timeFilter: SendspinTimeFilter,
     config: ProtocolHandlerConfig = {},
   ) {
-    this.clientName = config.clientName ?? "Sendspin Player";
-    this.productName = config.productName;
-    this.manufacturer = config.manufacturer;
-    this.softwareVersion = config.softwareVersion;
+    this.clientName = truncateUtf8(config.clientName ?? "Sendspin Player");
+    this.productName = truncateUtf8(config.productName);
+    this.manufacturer = truncateUtf8(config.manufacturer);
+    this.softwareVersion = truncateUtf8(config.softwareVersion);
     this.codecs = config.codecs ?? ["opus", "flac", "pcm"];
     // Left undefined so the capacity is derived from the formats actually
     // advertised in client/hello (see sendClientHello).
@@ -126,6 +177,7 @@ export class ProtocolHandler {
     this.minBufferMs = toBufferMs(
       config.minBufferMs ?? DEFAULT_MIN_BUFFER_MS,
       "minBufferMs",
+      MAX_MIN_BUFFER_MS,
     );
     this.useHardwareVolume = config.useHardwareVolume ?? false;
     this.onVolumeCommand = config.onVolumeCommand;
@@ -153,6 +205,7 @@ export class ProtocolHandler {
         this.sendStateUpdate();
       },
     );
+    this.hello = checkedHello(this.clientHello());
   }
 
   private builtInRoles(): ApplicationRole[] {
@@ -235,6 +288,15 @@ export class ProtocolHandler {
     this.roles.handleBinary(bytes, receivedAtUs);
   }
 
+  isRoleActive(id: string): boolean {
+    return this.roles.isVersionActive(id);
+  }
+
+  /** The player's current supported_commands. */
+  get playerCommands(): string[] {
+    return [...PLAYER_COMMANDS];
+  }
+
   // Handle server hello: reply with client/hello. client/state and time-sync
   // are deferred to server/activate.
   private handleServerHello(): void {
@@ -246,7 +308,10 @@ export class ProtocolHandler {
   // until the clock syncs), time-sync, and periodic state updates. A repeat
   // activate only applies role changes.
   private handleServerActivate(message: ServerActivate): void {
-    this.applyActivation(message.payload.active_roles);
+    this.applyActivation(
+      message.payload.active_roles,
+      message.payload.activities.includes("playback"),
+    );
   }
 
   /** Resume after a server/activate the client refused, under the roles still in effect. */
@@ -254,7 +319,10 @@ export class ProtocolHandler {
     this.applyActivation(activeRoles);
   }
 
-  private applyActivation(activeRoles: string[] | undefined): void {
+  private applyActivation(
+    activeRoles: string[] | undefined,
+    playback?: boolean,
+  ): void {
     if (this.newConnection) {
       this.newConnection = false;
       // A new connection starts without streams.
@@ -265,6 +333,7 @@ export class ProtocolHandler {
     if (activeRoles !== undefined) {
       const { changed, addedState } = this.roles.applyActivation(
         new Set(activeRoles),
+        playback,
       );
       // A version swap can leave client/state unchanged, but the server still needs one.
       if (addedState) this.lastSentState = null;
@@ -445,7 +514,11 @@ export class ProtocolHandler {
 
   // client_id and version live in client/init, not the hello.
   sendClientHello(): void {
-    const hello: ClientHello = {
+    this.sender.sendControl(this.hello);
+  }
+
+  private clientHello(): ClientHello {
+    return {
       type: "client/hello" as MessageType.CLIENT_HELLO,
       payload: {
         name: this.clientName,
@@ -460,7 +533,6 @@ export class ProtocolHandler {
         ...this.roles.helloSupport,
       },
     };
-    this.sender.sendControl(hello);
   }
 
   setRequiredLeadTimeMs(leadTimeMs: number): void {
@@ -469,7 +541,11 @@ export class ProtocolHandler {
   }
 
   setMinBufferMs(minBufferMs: number): void {
-    this.minBufferMs = toBufferMs(minBufferMs, "minBufferMs");
+    this.minBufferMs = toBufferMs(
+      minBufferMs,
+      "minBufferMs",
+      MAX_MIN_BUFFER_MS,
+    );
     this.sendStateUpdate();
   }
 

@@ -54,11 +54,8 @@ function setup(roles: ApplicationRole[]) {
   internals.transport.sendBinary = sendBinary;
   const route = (type: string, payload: object) =>
     internals.routeControl({ type, payload }, 0);
-  const activate = (activeRoles: string[]) =>
-    route("server/activate", {
-      activities: ["playback"],
-      active_roles: activeRoles,
-    });
+  const activate = (activeRoles: string[], activities = ["playback"]) =>
+    route("server/activate", { activities, active_roles: activeRoles });
   const deliverBinary = (bytes: number[], receivedAtUs = 0) =>
     internals.transport.cb.onBinaryMessage(
       Uint8Array.from(bytes),
@@ -87,6 +84,7 @@ function track<T extends { core: SendspinCore }>(t: T): T {
 afterEach(() => {
   current?.disconnect();
   current = null;
+  vi.restoreAllMocks();
 });
 
 describe("application role registration", () => {
@@ -487,6 +485,97 @@ describe("application role messages", () => {
     expect(() =>
       role.session!.sendBinaryMessage(201, Uint8Array.of(1)),
     ).toThrow();
+  });
+});
+
+describe("connection without the playback activity", () => {
+  const chunk = [4, ...new Array(12).fill(1)];
+
+  it.each([[[]], [["pairing"]]])(
+    "ignores player stream/start and audio with activities %j",
+    (activities: string[]) => {
+      const t = track(setup([]));
+      const playerBinary = vi.spyOn(t.core, "handleBinaryMessage");
+      t.route("server/activate", {
+        activities,
+        active_roles: ["player@v1"],
+        ...(activities.length > 0 && { pairing: { method: "pairing_psk" } }),
+      });
+
+      t.route("stream/start", { server_transmitted: 0, player: PCM_STREAM });
+      t.deliverBinary(chunk);
+
+      expect(t.internals.stateManager.currentStreamFormat).toBeNull();
+      expect(playerBinary).not.toHaveBeenCalled();
+    },
+  );
+
+  it("does the same for a custom player version", () => {
+    const role = makeRole(PLAYER_EXPERIMENTAL, { binaryMessageIds: [4] });
+    const t = track(setup([role]));
+    t.activate([PLAYER_EXPERIMENTAL], []);
+
+    t.route("stream/start", { server_transmitted: 0, player: PCM_STREAM });
+    t.deliverBinary(chunk);
+
+    expect(role.onStreamStart).not.toHaveBeenCalled();
+    expect(role.onBinaryMessage).not.toHaveBeenCalled();
+  });
+
+  it("keeps the connection open on an invalid player object", () => {
+    const t = track(setup([]));
+    const close = vi.spyOn(t.internals.transport, "close");
+    t.activate(["player@v1"], []);
+
+    t.route("stream/start", {
+      server_transmitted: 0,
+      player: { codec: 7, sample_rate: -1, channels: "two" },
+    });
+
+    expect(close).not.toHaveBeenCalled();
+  });
+
+  it("keeps playback after a refused activation", () => {
+    const t = track(setup([]));
+    t.activate(["player@v1"]);
+
+    t.internals.transport.cb.onActivateRefused(["player@v1"]);
+    t.route("stream/start", { server_transmitted: 0, player: PCM_STREAM });
+
+    expect(t.internals.stateManager.currentStreamFormat).toEqual(PCM_STREAM);
+  });
+
+  it("ends the player stream after removing the roles the same activation removes", () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const display = makeRole(DISPLAY_V1);
+    const player = makeRole(PLAYER_EXPERIMENTAL, {
+      binaryMessageIds: [4],
+      onStreamEnd: vi.fn(() => display.session!.sendCommand({ x: 1 })),
+    });
+    const t = track(setup([player, display]));
+    t.activate([PLAYER_EXPERIMENTAL, DISPLAY_V1]);
+    t.route("stream/start", { server_transmitted: 0, player: PCM_STREAM });
+
+    t.activate([PLAYER_EXPERIMENTAL], []);
+
+    expect(player.onStreamEnd).toHaveBeenCalledOnce();
+    expect(t.sent("client/command")).toEqual([]);
+  });
+
+  it("ends the player stream when playback is dropped, so the next one starts fresh", () => {
+    const role = makeRole(PLAYER_EXPERIMENTAL, { binaryMessageIds: [4] });
+    const t = track(setup([role]));
+    t.activate([PLAYER_EXPERIMENTAL]);
+    t.route("stream/start", { server_transmitted: 0, player: PCM_STREAM });
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+
+    t.activate([PLAYER_EXPERIMENTAL], []);
+    expect(role.onStreamEnd).toHaveBeenCalledOnce();
+
+    t.activate([PLAYER_EXPERIMENTAL]);
+    t.route("stream/start", { server_transmitted: 10, player: PCM_STREAM });
+    expect(role.onStreamStart).toHaveBeenLastCalledWith(PCM_STREAM, false, 10);
+    expect(role.onDeactivate).not.toHaveBeenCalled();
   });
 });
 

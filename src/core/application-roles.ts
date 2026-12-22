@@ -10,6 +10,8 @@ const BUILT_IN_BINARY_IDS: Record<string, [number, number]> = {
   player: [4, 7],
 };
 const DEFAULT_CLEARED_FAMILIES = ["player", "visualizer"];
+// Families whose streams carry data only while 'playback' is in activities.
+const PLAYBACK_FAMILIES = new Set(["player", "visualizer"]);
 const NO_CHANGE = { changed: false, addedState: false };
 
 interface ApplicationRoleDeps {
@@ -87,6 +89,7 @@ export class ApplicationRoles {
   private active = new Map<ApplicationRole, Activation>();
   private serverHello: Record<string, unknown> = {};
   private connection = 0;
+  private playback = false;
 
   constructor(
     builtIns: ApplicationRole[],
@@ -119,16 +122,31 @@ export class ApplicationRoles {
   }
 
   /** Reports whether a role was added or removed, and whether an added role reports client/state. */
-  applyActivation(activeRoles: ReadonlySet<string>): {
+  applyActivation(
+    activeRoles: ReadonlySet<string>,
+    playback = this.playback,
+  ): {
     changed: boolean;
     addedState: boolean;
   } {
     const connection = this.connection;
+    const playbackDropped = this.playback && !playback;
+    this.playback = playback;
     const removed = [...this.active].filter(
       ([role]) => !activeRoles.has(role.id),
     );
-    // Remove every role first, so no deactivation callback can use another removed role.
+    // Remove every role first, so no callback can use a removed role.
     for (const [role] of removed) this.active.delete(role);
+    if (playbackDropped) {
+      for (const [role, activation] of this.active) {
+        if (!activation.streamActive || !this.isPlaybackRole(role)) continue;
+        console.warn(
+          `Sendspin: server dropped 'playback' without stream/end for ${role.id}, so the server is non-compliant. Ending the stream.`,
+        );
+        activation.streamActive = false;
+        call(role, "onStreamEnd", () => role.onStreamEnd?.());
+      }
+    }
     for (const [role, activation] of removed) {
       if (activation.clientStreamOpen && this.connection === connection) {
         this.deps.sendControl(clientStreamEnd(role), role.id);
@@ -153,6 +171,10 @@ export class ApplicationRoles {
 
   isActive(family: string): boolean {
     return [...this.active.keys()].some((role) => familyOf(role.id) === family);
+  }
+
+  isVersionActive(id: string): boolean {
+    return [...this.active.keys()].some((role) => role.id === id);
   }
 
   /** Deactivate every role without messaging the server, and without calling built-in roles. */
@@ -204,7 +226,10 @@ export class ApplicationRoles {
           }
           break;
         case "stream/start":
-          if (family in payload) {
+          if (
+            family in payload &&
+            (this.playback || !this.isPlaybackRole(role))
+          ) {
             const isUpdate = activation.streamActive;
             activation.streamActive = true;
             call(role, "onStreamStart", () =>
@@ -240,11 +265,16 @@ export class ApplicationRoles {
     const id = bytes[0];
     for (const role of this.active.keys()) {
       if (!role.binaryMessageIds?.includes(id)) continue;
+      if (!this.playback && this.isPlaybackRole(role)) break;
       call(role, "onBinaryMessage", () =>
         role.onBinaryMessage?.(id, bytes.subarray(1), receivedAtUs),
       );
       break;
     }
+  }
+
+  private isPlaybackRole(role: ApplicationRole): boolean {
+    return PLAYBACK_FAMILIES.has(familyOf(role.id));
   }
 
   private createSession(

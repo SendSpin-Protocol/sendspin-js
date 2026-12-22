@@ -1,5 +1,7 @@
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi } from "vitest";
 import { harness, completeHandshake } from "./transport-harness";
+
+const utf8 = new TextEncoder();
 
 const frame = (
   session: ReturnType<typeof completeHandshake>["serverSession"],
@@ -60,6 +62,43 @@ describe("transport frame validation", () => {
     expect(h.ws.disconnected).toBe(true);
     expect(h.cb.onBinaryMessage).not.toHaveBeenCalled();
     expect(h.cb.onControlMessage).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["invalid JSON", utf8.encode("{not json")],
+    [
+      "invalid UTF-8",
+      utf8
+        .encode(JSON.stringify({ type: "x", payload: { a: "?" } }))
+        .map((b) => (b === 0x3f ? 0xff : b)),
+    ],
+    ["a JSON array", utf8.encode("[]")],
+    [
+      "a missing type string",
+      utf8.encode(JSON.stringify({ type: 1, payload: {} })),
+    ],
+    [
+      "a missing payload object",
+      utf8.encode(JSON.stringify({ type: "server/unpair" })),
+    ],
+  ])("closes on a type 0 body with %s", (_, body) => {
+    const h = harness();
+    const { serverSession } = completeHandshake(h);
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    h.transport.handleRaw(frame(serverSession, Uint8Array.of(0, ...body)));
+    expect(h.ws.disconnected).toBe(true);
+    expect(h.cb.onControlMessage).not.toHaveBeenCalled();
+  });
+
+  it("closes on a reassembled type 0 body that is not a JSON object", () => {
+    const h = harness();
+    const { serverSession } = completeHandshake(h);
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const body = utf8.encode("{not json");
+    h.transport.handleRaw(
+      frame(serverSession, Uint8Array.of(1, 0x03, 0, ...body)),
+    );
+    expect(h.ws.disconnected).toBe(true);
   });
 
   it("delivers a valid empty fragmented payload exactly once", () => {

@@ -1,1 +1,1 @@
-aiosendspin[server]==10.3.0
+aiosendspin[server]==14.0.0

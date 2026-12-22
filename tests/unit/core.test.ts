@@ -223,6 +223,29 @@ describe("SendspinCore (offline)", () => {
     });
   });
 
+  describe("server data limits", () => {
+    afterEach(() => vi.restoreAllMocks());
+
+    it("closes the connection on an out-of-range server value without applying the message", () => {
+      vi.spyOn(console, "warn").mockImplementation(() => {});
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      const internals = core as any;
+      const close = vi.spyOn(internals.transport, "close");
+
+      internals.routeControl({
+        type: "group/update",
+        payload: {
+          playback_state: "playing",
+          group_id: "1b4e28ba-2fa1-11d2-883f-0016d3cca427",
+          group_name: "Kitchen",
+        },
+      });
+
+      expect(close).toHaveBeenCalledOnce();
+      expect(core._stateManager.groupState).toEqual({});
+    });
+  });
+
   describe("teardown", () => {
     it("resetPlaybackState clears playback flags without disconnecting", () => {
       core._stateManager.isPlaying = true;
@@ -634,13 +657,13 @@ describe("SendspinCore output delay persistence", () => {
     (core as any).routeControl({
       type: "server/command",
       payload: {
-        player: { command: "set_output_delay", output_delay_ms: 9999 },
+        player: { command: "set_output_delay", output_delay_ms: 1234 },
       },
     });
 
-    expect(storage.data.get(STATIC_DELAY_KEY)).toBe("5000");
+    expect(storage.data.get(STATIC_DELAY_KEY)).toBe("1234");
     expect(send.mock.calls.at(-1)![0].payload.player.output_delay_ms).toBe(
-      5000,
+      1234,
     );
     core._stateManager.clearAllIntervals();
   });
