@@ -695,6 +695,18 @@ describe("PairingManager (dynamic_pairing_code)", () => {
     expect(ctx.sent.at(-1)!.type).toBe("client/pair-pending");
   });
 
+  it("reports a waiting attempt lost with its connection, and nothing without one", () => {
+    const { mgr, events, details } = setup();
+    mgr.reset();
+    expect(events).toEqual([]);
+
+    mgr.onActivate(["pairing"], dynamic());
+    mgr.reset();
+    mgr.reset();
+    expect(events).toEqual(["pending", "aborted"]);
+    expect(details.at(-1)).toBe("connection_reset");
+  });
+
   it("gives a running attempt no extra rounds when a new window opens", () => {
     const ctx = setup({ onPairingCode: vi.fn() });
     ctx.mgr.openPairingWindow();
@@ -1076,6 +1088,15 @@ describe("PairingManager timers", () => {
 
     mgr.onActivate(["pairing"], dynamic());
     expect(sent.at(-1)!.type).toBe("client/pair-pending");
+  });
+
+  it("admits nothing after the window's lifetime even if its timer is late", () => {
+    const { mgr, sent, onPairingCode } = setup({ onPairingCode: vi.fn() });
+    mgr.openPairingWindow();
+    vi.setSystemTime(Date.now() + 300_000); // the device slept, no timer ran
+    mgr.onActivate(["pairing"], dynamic());
+    expect(sent.map((m) => m.type)).toEqual(["client/pair-pending"]);
+    expect(onPairingCode).not.toHaveBeenCalled();
   });
 
   it("gives a reopened window its full lifetime", () => {

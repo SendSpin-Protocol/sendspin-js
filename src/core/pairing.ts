@@ -59,6 +59,8 @@ const CODE_METHODS: readonly PairMethod[] = [
 
 /** An operator gesture that admits pairing code attempts, with what it has used up. */
 interface PairingWindow {
+  /** Wall clock time in ms, which goes on while the device sleeps. Timers may not. */
+  expiresAt: number;
   staticFailures: number;
   /** Rounds whose code was shown, except one with a verified server_kc. */
   dynamicRounds: number;
@@ -215,7 +217,11 @@ export class PairingManager {
    */
   openPairingWindow(): void {
     this.closeWindow();
-    this.openWindow = { staticFailures: 0, dynamicRounds: 0 };
+    this.openWindow = {
+      expiresAt: Date.now() + WINDOW_LIFETIME_MS,
+      staticFailures: 0,
+      dynamicRounds: 0,
+    };
     this.windowTimer = setTimeout(() => this.closeWindow(), WINDOW_LIFETIME_MS);
     if (this.phase === "held-back") this.startAttempt();
   }
@@ -258,6 +264,9 @@ export class PairingManager {
     const { method, format } = pairing!;
     this.method = method;
     if (method === "dynamic_pairing_code") this.format = format!;
+    if (this.openWindow && Date.now() >= this.openWindow.expiresAt) {
+      this.closeWindow();
+    }
     if (this.isHeldBack()) {
       this.phase = "held-back";
       // pair-pending does not start the attempt, so no attempt timer runs. The
@@ -405,10 +414,10 @@ export class PairingManager {
    * handshake/close). An open pairing window stays open with its counts.
    */
   reset(): void {
-    this.clearAttempt();
     this.discardStray = false;
     this.pairingActivateCount = 0;
     this.attemptIndex = 0;
+    this.abandonAttempt("connection_reset");
   }
 
   /** Send client/pair-init. A pairing code attempt belongs to the open window. */
@@ -562,7 +571,8 @@ export class PairingManager {
   }
 
   /**
-   * End an attempt the server walked away from, without sending pair/abort.
+   * End an attempt that the server walked away from or that lost its
+   * connection, without sending pair/abort.
    * The event lets the app drop any "waiting for gesture" UI, which a silent
    * cancel would otherwise leave up (the server's pair/abort is only a SHOULD).
    */
