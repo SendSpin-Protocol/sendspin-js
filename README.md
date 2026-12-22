@@ -291,7 +291,7 @@ operator to press its pairing button. Call `openPairingWindow()` only on a
 deliberate action on the device, never on page load or from `onPairing`, since
 the window is what keeps a server from starting code pairing by itself.
 
-A window lasts 5 minutes and also closes on a completed pairing,
+A window lasts 5 minutes and also closes on a completed pairing with a code,
 `cancelPairing()` or `destroy()`. It survives a dropped connection. After 5
 wrong static codes or 20 dynamic rounds without a correct code it admits no
 more attempts, and pairing needs a new window. An attempt that is already

@@ -1154,6 +1154,19 @@ describe("PairingManager output hold", () => {
     expect(holds).toEqual([true, false]);
   });
 
+  it("keeps the window and the hold when a server pairs with the token", () => {
+    const { mgr, holds, sent } = setup();
+    mgr.openPairingWindow();
+    mgr.onActivate(["pairing"], { method: "pairing_psk" });
+    mgr.onPairFinalize();
+    expect(holds).toEqual([true]);
+
+    mgr.onActivate(["pairing"], dynamic());
+    expect(sent.at(-1)!.type).toBe("client/pair-init");
+    mgr.cancelPairing();
+    expect(holds).toEqual([true, false]);
+  });
+
   it("releases even if hiding the code throws", () => {
     const { mgr, holds } = outlivingAttempt({
       onPairingCode: (code) => {

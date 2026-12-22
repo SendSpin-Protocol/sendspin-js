@@ -421,8 +421,10 @@ export class PairingManager {
     if (this.phase === "idle") return this.strayMessage();
     if (this.phase !== "await-finalize" || !this.pendingPsk) return this.fail();
     this.deps.pskStore.replaceLongTerm(this.pendingPsk, this.deps.serverId());
-    // The attempt still holds the output here, so the code is hidden first.
-    this.closeWindow();
+    // Pairing with the token never used the window, so it must not end the hold
+    // while the operator waits for a code. After a code attempt, the attempt
+    // still holds the output here, so the code is hidden first.
+    if (this.attemptWindow) this.closeWindow();
     this.clearAttempt();
     this.deps.onEvent?.("finalized");
   }
