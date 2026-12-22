@@ -114,6 +114,26 @@ describe("application role registration", () => {
     ).toThrow();
   });
 
+  it.each([
+    ["a space", "_example display@v1"],
+    ["a quote", '_example"display@v1'], // eslint-disable-line quotes
+    ["a backslash", "_example\\display@v1"],
+    ["a non-ASCII character", "_example_\u00e9cran@v1"],
+    ["a control character", "_example\u007fdisplay@v1"],
+    ["more than 64 bytes", `_${"a".repeat(61)}@v1`],
+  ])("rejects a role id with %s", (_, id) => {
+    expect(
+      () => new SendspinCore({ url: "ws://h", applicationRoles: [{ id }] }),
+    ).toThrow(/at most 64 bytes of ASCII 0x21-0x7e/);
+  });
+
+  it("accepts a role id of 64 bytes", () => {
+    const id = `_${"a".repeat(60)}@v1`;
+    expect(
+      () => new SendspinCore({ url: "ws://h", applicationRoles: [{ id }] }),
+    ).not.toThrow();
+  });
+
   it("advertises roles after the built-in ones with their support objects", () => {
     const { route, sent } = track(
       setup([
