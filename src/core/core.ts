@@ -162,7 +162,7 @@ export class SendspinCore implements StreamHandler {
       aeadSeal: (key, plaintext) =>
         SUITES[config.suite ?? "chacha"].aeadEncrypt(
           key,
-          0n,
+          0,
           new Uint8Array(0),
           plaintext,
         ),

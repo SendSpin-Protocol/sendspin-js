@@ -55,7 +55,9 @@ export class SendspinDecoder {
     if (firstByte === 4) {
       // Next 8 bytes are server timestamp in microseconds (big-endian int64)
       const timestampView = new DataView(data, 1, 8);
-      const serverTimeUs = Number(timestampView.getBigInt64(0, false));
+      const serverTimeUs =
+        timestampView.getInt32(0, false) * 0x100000000 +
+        timestampView.getUint32(4, false);
 
       // Bytes 9-12 carry send_ahead, which has no bearing on playback.
       const audioData = data.slice(13);

@@ -55,7 +55,7 @@ function sidFor(index: number, round = 1): Uint8Array {
 
 // The negotiated-suite AEAD the manager uses to wrap code-flow values.
 const aeadSeal = (key: Uint8Array, pt: Uint8Array) =>
-  SUITES.chacha.aeadEncrypt(key, 0n, EMPTY, pt);
+  SUITES.chacha.aeadEncrypt(key, 0, EMPTY, pt);
 
 // Server side: recover a wrapped value from the CPace ISK and sid.
 function unwrap(
@@ -65,7 +65,7 @@ function unwrap(
   isk: Uint8Array,
 ): Uint8Array {
   const kWrap = sha256(concatBytes(label, sid, isk));
-  return SUITES.chacha.aeadDecrypt(kWrap, 0n, EMPTY, wrapped);
+  return SUITES.chacha.aeadDecrypt(kWrap, 0, EMPTY, wrapped);
 }
 
 /** Server side: the payload of a pairing token, decoded per the spec. */
