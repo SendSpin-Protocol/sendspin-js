@@ -42,7 +42,6 @@ const MAX_TEXT_BYTES = 64;
 const MAX_HELLO_BYTES = 16384;
 const MAX_HELLO_DEPTH = 10;
 
-const PLAYER_COMMANDS = ["volume", "mute", "set_output_delay"] as const;
 const AUDIO_CHUNK_TYPE = 4;
 
 type ClientStatePlayer = NonNullable<ClientState["payload"]["player"]>;
@@ -124,6 +123,8 @@ export interface ProtocolHandlerConfig {
   onVolumeCommand?: (volume: number, muted: boolean) => void;
   onDelayCommand?: (delayMs: number) => void;
   getExternalVolume?: () => { volume: number; muted: boolean };
+  /** Whether the player may list 'set_output_delay' on the current session. */
+  offerOutputDelayCommand?: () => boolean;
   applicationRoles?: ApplicationRole[];
 }
 
@@ -142,6 +143,7 @@ export class ProtocolHandler {
   private onVolumeCommand?: (volume: number, muted: boolean) => void;
   private onDelayCommand?: (delayMs: number) => void;
   private getExternalVolume?: () => { volume: number; muted: boolean };
+  private offerOutputDelayCommand: () => boolean;
   private roles: ApplicationRoles;
   private controllerSession: ApplicationRoleSession | null = null;
   private timeSyncManager: TimeSyncManager;
@@ -183,6 +185,8 @@ export class ProtocolHandler {
     this.onVolumeCommand = config.onVolumeCommand;
     this.onDelayCommand = config.onDelayCommand;
     this.getExternalVolume = config.getExternalVolume;
+    this.offerOutputDelayCommand =
+      config.offerOutputDelayCommand ?? (() => true);
     this.roles = new ApplicationRoles(
       this.builtInRoles(),
       config.applicationRoles ?? [],
@@ -293,8 +297,10 @@ export class ProtocolHandler {
   }
 
   /** The player's current supported_commands. */
-  get playerCommands(): string[] {
-    return [...PLAYER_COMMANDS];
+  get playerCommands(): ClientStatePlayer["supported_commands"] {
+    return this.offerOutputDelayCommand()
+      ? ["volume", "mute", "set_output_delay"]
+      : ["volume", "mute"];
   }
 
   // Handle server hello: reply with client/hello. client/state and time-sync
@@ -453,6 +459,7 @@ export class ProtocolHandler {
 
   // Handle server commands
   private handleServerCommand(playerCommand: PlayerCommand): void {
+    if (!this.playerCommands.includes(playerCommand.command)) return;
     switch (playerCommand.command) {
       case "volume":
         // Set volume command
@@ -619,7 +626,7 @@ export class ProtocolHandler {
       output_delay_ms: clampSyncDelayMs(this.streamHandler.getSyncDelayMs()),
       required_lead_time_ms: this.requiredLeadTimeMs,
       min_buffer_ms: this.minBufferMs,
-      supported_commands: [...PLAYER_COMMANDS],
+      supported_commands: this.playerCommands,
     };
     if (this.formatPreference) state.format = this.formatPreference;
     return state;

@@ -716,6 +716,80 @@ describe("SendspinCore output delay persistence", () => {
   });
 });
 
+describe("SendspinCore set_output_delay offer", () => {
+  const RECORD = {
+    psk: Buffer.from(new Uint8Array(32).fill(7)).toString("base64url"),
+    serverId: "other-server",
+  };
+
+  const playerCommands = (send: ReturnType<typeof vi.fn>): string[] =>
+    send.mock.calls.filter(([m]) => m.type === "client/state").at(-1)![0]
+      .payload.player.supported_commands;
+
+  it.each([
+    { session: "unpaired", record: false, offered: true },
+    { session: "unpaired", record: true, offered: false },
+    { session: "paired", record: true, offered: true },
+    { session: "paired", record: false, offered: true },
+  ])(
+    "on an $session session with record=$record, offered=$offered",
+    ({ session, record, offered }) => {
+      const core = new SendspinCore({
+        url: "ws://h",
+        longTermPsks: record ? [RECORD] : [],
+      });
+      if (session === "paired") {
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        (core as any).transport.matched = { category: "long_term" };
+      }
+      const send = spySend(core);
+      core._timeFilter.update(0, 500, 1_000_000);
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      (core as any).routeControl({
+        type: "server/activate",
+        payload: { activities: ["playback"], active_roles: ["player@v1"] },
+      });
+
+      expect(playerCommands(send).includes("set_output_delay")).toBe(offered);
+      core._stateManager.clearAllIntervals();
+    },
+  );
+
+  it("withdraws set_output_delay from client/state when a pairing finalizes", () => {
+    const core = new SendspinCore({ url: "ws://h" });
+    const send = spySend(core);
+    activatePlayer(core, send);
+
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const internals = core as any;
+    internals.pskStore.addLongTerm(new Uint8Array(32).fill(9), "new-server");
+    internals.pairing.deps.onEvent("finalized");
+
+    expect(playerCommands(send)).toEqual(["volume", "mute"]);
+    core._stateManager.clearAllIntervals();
+  });
+
+  it("withdraws set_output_delay after another instance on the same storage pairs", () => {
+    vi.useFakeTimers();
+    const storage = makeStorage();
+    const core = new SendspinCore({ url: "ws://h", storage });
+    const other = new SendspinCore({ url: "ws://h", storage });
+    const send = spySend(core);
+    activatePlayer(core, send);
+
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    (other as any).pskStore.addLongTerm(
+      new Uint8Array(32).fill(9),
+      "new-server",
+    );
+    vi.advanceTimersByTime(5000);
+
+    expect(playerCommands(send)).toEqual(["volume", "mute"]);
+    core._stateManager.clearAllIntervals();
+    vi.useRealTimers();
+  });
+});
+
 describe("SendspinCore volume persistence", () => {
   it("restores server-commanded volume and mute on a fresh core with the same storage", () => {
     const storage = makeStorage();
