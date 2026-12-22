@@ -1021,10 +1021,6 @@ export class AudioScheduler {
             this.audioBufferQueue = this.audioBufferQueue.filter(
               (queued) => queued.serverTime > chunk.serverTime,
             );
-            // The next chunk can't follow the tail that was just cut.
-            this.nextPlaybackTime = 0;
-            this.nextScheduleTime = 0;
-            this.lastScheduledServerTime = 0;
           }
           followsPlaced = false;
           playbackTime = targetPlaybackTime;
@@ -1039,7 +1035,14 @@ export class AudioScheduler {
         // Drop backlog the placed audio already covers and trim the chunk
         // overlapping it, so the snap claws back lateness.
         startOffsetSec = this.measurePlacedOverlapSec(chunk, scheduleTime);
-        if (startOffsetSec >= chunk.buffer.duration) continue;
+        if (startOffsetSec >= chunk.buffer.duration) {
+          // The next chunk goes to its own time, since this one may have cut the
+          // tail or moved past a gap.
+          this.nextPlaybackTime = 0;
+          this.nextScheduleTime = 0;
+          this.lastScheduledServerTime = 0;
+          continue;
+        }
         scheduleTime += startOffsetSec;
         playbackTime += startOffsetSec;
         this.recorrectionMonitor.clearMinScheduleTime();

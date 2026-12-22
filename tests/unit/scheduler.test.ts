@@ -992,6 +992,24 @@ describe("AudioScheduler replacing audio without losing any", () => {
     expect(sources[1].start).toBeGreaterThanOrEqual(sources[0].end);
     expect(sources[2].start).toBeCloseTo(sources[1].end, 6);
   });
+
+  it("adds no silence after a chunk that is over before the kept audio ends", () => {
+    const h = setup();
+    const base = nowUs();
+    const send = (ms: number) =>
+      h.scheduler.handleDecodedChunk(
+        makeChunk(base + ms * 1000, 0, SAMPLE_RATE / 50),
+      );
+    send(250);
+    h.scheduler.processAudioQueue();
+    for (const ms of [230, 270, 290]) send(ms);
+
+    h.scheduler.setSyncDelay(25);
+
+    const sources = played(h);
+    expect(sources).toHaveLength(3);
+    expect(sources[2].start).toBeCloseTo(sources[1].end, 6);
+  });
 });
 
 describe("AudioScheduler cut requeue ordering", () => {
