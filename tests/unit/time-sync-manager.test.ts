@@ -53,7 +53,7 @@ describe("TimeSyncManager", () => {
 
     send = vi.fn();
     update = vi.fn();
-    const sender: MessageSender = { sendControl: send };
+    const sender: MessageSender = { sendControl: send, sendBinary: vi.fn() };
     const stateManager = {
       setTimeSyncInterval: vi.fn(),
       clearTimeSyncInterval: vi.fn(),
@@ -86,17 +86,17 @@ describe("TimeSyncManager", () => {
       respond(t1, t1 + a, t4 + b, t4);
     }
 
-    // measurement = (a + b) / 2; maxError = max(1000, (a-b)/2). Every sample
+    // measurement = (a + b) / 2, maxError = (a - b) / 2. Every sample
     // is equivalent so any may be selected. Don't pin which t4 wins here
     // (selection is covered by the next test).
     expect(update).toHaveBeenCalledTimes(1);
-    expect(update).toHaveBeenCalledWith(1500, 1000, expect.any(Number));
+    expect(update).toHaveBeenCalledWith(1500, 500, expect.any(Number));
   });
 
-  it("selects the lowest-RTT sample when the best max_errors are floored", () => {
-    // Per-probe (a, b): measurement = (a+b)/2, rtt = a-b.
-    const a = [3000, 3000, 3000, 10000, 10000, 10000, 10000, 10000];
-    const b = [2800, 2900, 2700, 0, 0, 0, 0, 0];
+  it("selects the lowest max_error above 0 and skips 0 and negative ones", () => {
+    // Per-probe (a, b): measurement = (a+b)/2, max_error = (a-b)/2, both truncated.
+    const a = [3000, 3000, 3000, 3000, 10000, 10000, 10000, 10000];
+    const b = [3100, 3000, 2000, 2599, 0, 0, 0, 0];
     const recvMs = [10, 20, 30, 40, 50, 60, 70, 80];
 
     mgr.startAndSchedule();
@@ -108,9 +108,25 @@ describe("TimeSyncManager", () => {
       respond(t1, t1 + a[i], t4 + b[i]);
     }
 
-    // Probe 1 has the lowest rtt (100), so its measurement and t4 are used.
+    // Probe 3 has the lowest max_error above 0 (200), so its measurement and t4 are used.
     expect(update).toHaveBeenCalledTimes(1);
-    expect(update).toHaveBeenCalledWith(2950, 1000, 20000);
+    expect(update).toHaveBeenCalledWith(2799, 200, 40000);
+  });
+
+  it("feeds nothing when no max_error in the burst is above 0", () => {
+    // rtt = a-b of 1 truncates max_error to 0, and of -100 makes it negative.
+    const b = [2999, 3100, 2999, 3100, 2999, 3100, 2999, 3100];
+
+    mgr.startAndSchedule();
+
+    for (let i = 0; i < 8; i++) {
+      const t1 = lastT1();
+      nowMs = (i + 1) * 10;
+      respond(t1, t1 + 3000, nowMs * 1000 + b[i]);
+    }
+
+    expect(sentT1()).toHaveLength(8);
+    expect(update).not.toHaveBeenCalled();
   });
 
   it("ignores an out-of-order response and does not advance the burst", () => {
@@ -127,6 +143,7 @@ describe("TimeSyncManager", () => {
     mgr.startAndSchedule();
     const t1 = lastT1();
 
+    nowMs += 2000;
     vi.advanceTimersByTime(2000);
 
     // Burst is aborted: a late response for the in-flight probe is ignored
@@ -134,6 +151,12 @@ describe("TimeSyncManager", () => {
     respond(t1, t1 + 2000, t1 + 3000);
     expect(update).not.toHaveBeenCalled();
     expect(sentT1()).toHaveLength(1);
+
+    // The next burst still starts 9 s after the aborted one started.
+    vi.advanceTimersByTime(6999);
+    expect(sentT1()).toHaveLength(1);
+    vi.advanceTimersByTime(1);
+    expect(sentT1()).toHaveLength(2);
   });
 });
 
@@ -178,7 +201,7 @@ describe("TimeSyncManager extra", () => {
     update = vi.fn();
     setIntervalSpy = vi.fn();
 
-    const sender: MessageSender = { sendControl: send };
+    const sender: MessageSender = { sendControl: send, sendBinary: vi.fn() };
     const stateManager = {
       setTimeSyncInterval: setIntervalSpy,
       clearTimeSyncInterval: vi.fn(),
@@ -216,6 +239,34 @@ describe("TimeSyncManager extra", () => {
     runBurst();
     expect(update).toHaveBeenCalledTimes(2);
   });
+
+  it.each([
+    { replyMs: 1000, gapMs: 9000 },
+    { replyMs: 1200, gapMs: 9600 },
+    { replyMs: 1500, gapMs: 12000 },
+  ])(
+    "starts bursts $gapMs ms apart when replies take $replyMs ms",
+    ({ replyMs, gapMs }) => {
+      vi.setSystemTime(1000);
+      vi.mocked(performance.now).mockImplementation(() => Date.now());
+      const burstStarts: number[] = [];
+      send.mockImplementation((msg) => {
+        if (send.mock.calls.length % 8 === 1) burstStarts.push(Date.now());
+        const t1 = msg.payload.client_transmitted;
+        setTimeout(
+          () => respond(t1, t1 + 1000, t1 + 1000, Date.now() * 1000),
+          replyMs,
+        );
+      });
+
+      mgr.startAndSchedule();
+      vi.advanceTimersByTime(4 * gapMs);
+
+      const gaps = burstStarts.slice(1).map((t, i) => t - burstStarts[i]);
+      expect(gaps).toEqual([gapMs, gapMs, gapMs, gapMs]);
+      expect(update).toHaveBeenCalledTimes(4);
+    },
+  );
 
   it("sends client/time with only type and client_transmitted (spec shape)", () => {
     mgr.startAndSchedule();

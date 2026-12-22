@@ -8,6 +8,11 @@ import { NoiseSession } from "./noise/session.js";
 import { base64urlEncode, base64urlDecode } from "./noise/base64url.js";
 import { SENTINEL_PSK_ID } from "./noise/constants.js";
 import { authorizeActivate } from "./activate-authorization.js";
+import {
+  BASE64URL_32_BYTES,
+  activeRolesViolation,
+  isJsonObject,
+} from "./server-limits.js";
 import type {
   ActivatePairing,
   GoodbyeReason,
@@ -15,7 +20,6 @@ import type {
 } from "../types.js";
 
 const utf8 = new TextEncoder();
-const dutf8 = new TextDecoder();
 const strictUtf8 = new TextDecoder("utf-8", { fatal: true });
 const HANDSHAKE_TIMEOUT_MS = 30000;
 const MAX_TRANSPORT_PLAINTEXT = 65519; // 65535 - 16 (tag); includes the type byte
@@ -67,6 +71,26 @@ function parseNoise1Payload(bytes: Uint8Array): {
     throw new Error("Sendspin: malformed noise/handshake payload");
   }
   return { pskId: psk_id, category };
+}
+
+/** Parse a type 0 body, or return null when it is not a JSON object with a type string and a payload object. */
+function parseControl(
+  body: Uint8Array,
+): { type: string; payload: Record<string, unknown> } | null {
+  let msg: unknown;
+  try {
+    msg = JSON.parse(strictUtf8.decode(body));
+  } catch {
+    return null;
+  }
+  if (
+    !isJsonObject(msg) ||
+    typeof msg.type !== "string" ||
+    !isJsonObject(msg.payload)
+  ) {
+    return null;
+  }
+  return msg as { type: string; payload: Record<string, unknown> };
 }
 
 function concat(a: Uint8Array, b: Uint8Array): Uint8Array {
@@ -179,6 +203,15 @@ export class SendspinTransport {
     this.wsManager.disconnect();
   }
 
+  /** Close without a goodbye after a protocol error in what the server sent. */
+  closeOnProtocolError(detail: string): void {
+    // No message tells the server why, so the log tells the integrator.
+    console.warn(
+      `Sendspin: closing the connection because a non-compliant server sent ${detail}`,
+    );
+    this.close();
+  }
+
   handleRaw(event: MessageEvent): void {
     const receivedAtUs = Math.floor(performance.now() * 1000);
     if (this.state === "transport") {
@@ -192,8 +225,8 @@ export class SendspinTransport {
         return this.fail();
       }
       if (plain.length < 1) return this.fail();
-      // A malformed payload or a throwing app callback must not close the socket
-      // or disable reconnect. Log and keep the connection.
+      // A payload field of the wrong type or a throwing app callback must not close
+      // the socket or disable reconnect. Log and keep the connection.
       try {
         this.dispatchPlain(plain, receivedAtUs);
       } catch (e) {
@@ -221,8 +254,14 @@ export class SendspinTransport {
       return this.fail();
     }
     if (this.state === "await_server_init" && msg.type === "server/init") {
-      if (msg.payload.version !== 1) return this.fail();
-      this.serverId = String(msg.payload.server_id);
+      if (
+        msg.payload.version !== 1 ||
+        typeof msg.payload.server_id !== "string" ||
+        !BASE64URL_32_BYTES.test(msg.payload.server_id)
+      ) {
+        return this.fail();
+      }
+      this.serverId = msg.payload.server_id;
       this.rawServerInit = utf8.encode(raw);
       this.hs = new HandshakeState({
         suite: this.suite,
@@ -282,10 +321,7 @@ export class SendspinTransport {
     // The body view is built per branch: the binary path below is the hot one
     // and reads only `full`.
     if (type === 0) {
-      this.handleControl(
-        JSON.parse(dutf8.decode(full.subarray(1))),
-        receivedAtUs,
-      );
+      this.dispatchControl(full.subarray(1), receivedAtUs);
     } else {
       // full is the decrypt output: exclusively owned, offset 0, exact length,
       // type byte intact. Hand it over without re-copying.
@@ -326,13 +362,20 @@ export class SendspinTransport {
     }
     this.frag = null;
     if (origType === 0) {
-      this.handleControl(
-        JSON.parse(dutf8.decode(assembled.subarray(1))),
-        receivedAtUs,
-      );
+      this.dispatchControl(assembled.subarray(1), receivedAtUs);
     } else {
       this.cb.onBinaryMessage(assembled, receivedAtUs);
     }
+  }
+
+  private dispatchControl(body: Uint8Array, receivedAtUs: number): void {
+    const msg = parseControl(body);
+    if (!msg) {
+      return this.closeOnProtocolError(
+        "a type 0 message whose body is not a UTF-8 JSON object with a type string and a payload object",
+      );
+    }
+    this.handleControl(msg, receivedAtUs);
   }
 
   protected handleControl(
@@ -406,6 +449,8 @@ export class SendspinTransport {
     },
     receivedAtUs: number,
   ): void {
+    const roleViolation = activeRolesViolation(msg.payload.active_roles);
+    if (roleViolation) return this.closeOnProtocolError(roleViolation);
     const result = authorizeActivate(
       this.matched!.category,
       msg.payload.activities,
