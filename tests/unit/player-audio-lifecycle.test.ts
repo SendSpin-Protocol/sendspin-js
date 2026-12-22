@@ -40,6 +40,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.useRealTimers();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
@@ -63,6 +64,17 @@ describe("SendspinPlayer audio lifecycle", () => {
     player.destroy("user_request");
 
     expect(contexts[0].state).toBe("closed");
+  });
+
+  it("closes an open pairing window on destroy", () => {
+    vi.useFakeTimers();
+    const player = createPlayer();
+    player.openPairingWindow();
+    player.disconnect("user_request");
+    expect(vi.getTimerCount()).toBe(1);
+
+    player.destroy("user_request");
+    expect(vi.getTimerCount()).toBe(0);
   });
 
   describe("with undecoded audio", () => {

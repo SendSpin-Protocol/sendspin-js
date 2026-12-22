@@ -381,22 +381,32 @@
           <div class="form-group" id="pairing-pending-group" hidden>
             <label>Operator action required</label>
             <span id="pairing-pending" class="status-value"
-              >Open the pairing window or release the pairing hold to
-              continue.</span
+              >Open the pairing window to continue.</span
             >
             <small
-              >The server is waiting on the operator. Static pairing needs an
-              open window, and dynamic pairing needs a release after 20 rounds
-              without a correct code.</small
+              >The server is waiting on the operator. Pairing with a code needs
+              an open window.</small
+            >
+          </div>
+          <div class="form-group">
+            <label>Pairing window</label>
+            <button id="open-pairing-window" class="btn btn-secondary">
+              Open pairing window
+            </button>
+            <button id="cancel-pairing" class="btn btn-secondary">
+              Cancel pairing
+            </button>
+            <small
+              >Admits pairing with a dynamic or static code for 5 minutes, or
+              until 20 dynamic rounds pass without a correct code or 5 static
+              codes were wrong. Cancel closes the window and ends a running
+              attempt.</small
             >
           </div>
           <div class="form-group" id="pairing-pin-group" hidden>
             <label>Pairing code</label>
             <code id="pairing-pin" class="pairing-value">-</code>
             <div id="pairing-qr" hidden></div>
-            <button id="cancel-pairing" class="btn btn-secondary">
-              Cancel pairing
-            </button>
             <small id="pairing-pin-hint"
               >Enter this code into the server to complete pairing.</small
             >
@@ -410,13 +420,9 @@
               maxlength="9"
               placeholder="unset"
             />
-            <button id="open-pairing-window" class="btn btn-secondary">
-              Open pairing window
-            </button>
             <small
               >Optional fixed device code. It enables static pairing on the next
-              connect. Open the window (~5 min) to admit static pairing
-              attempts.</small
+              connect.</small
             >
             <small id="static-pin-both" hidden
               >Dynamic pairing is also on. Real devices should offer only one
@@ -480,17 +486,6 @@
             <small
               >Advertises the "qr_code" format. The server picks digits or a QR
               code for each attempt.</small
-            >
-          </div>
-          <div class="form-group">
-            <label>Dynamic pairing round limit reached</label>
-            <span id="round-limit" class="status-value">-</span>
-            <button id="release-pairing-hold" class="btn btn-secondary">
-              Release pairing hold
-            </button>
-            <small
-              >After 20 rounds without a correct code dynamic pairing waits
-              until the operator releases it, which also resets the count.</small
             >
           </div>
           <div class="form-group">

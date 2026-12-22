@@ -242,7 +242,7 @@ const player = new SendspinPlayer({
   ],
   onPairing: (event, detail) => {
     // event: "pending" | "started" | "finalized" | "aborted"
-    // "pending" means the attempt is waiting for openPairingWindow() or releasePairingHold().
+    // "pending" means the attempt is waiting for openPairingWindow().
     console.log('Pairing:', event, detail);
   },
   // Dynamic pairing: show the derived code to the operator (null = hide).
@@ -271,24 +271,29 @@ The SDK supports all three pairing methods from the spec:
 
 - **Pairing PSK** (always available): transfer the client-bound pairing token.
 - **Dynamic pairing code** (enabled by `onPairingCode`): the server starts
-  pairing, the SDK derives a one-time code and passes it to `onPairingCode` for
-  display, and the operator enters it into the server. After a wrong entry the
+  pairing and the operator opens a pairing window on this device. The SDK then
+  derives a one-time code and passes it to `onPairingCode` for display, and the
+  operator enters it into the server. After a wrong entry the
   SDK asks the server for another round and passes the same code again. With
   `qr_code` in `pairingCodeFormats` the server may instead ask for a QR code:
   the SDK then passes a version 1 pairing token, which the app renders as a QR
   code with a library of its choice.
 - **Static pairing code** (enabled by `staticPairingCode`): the operator enters
-  this device's fixed 8-digit code into the server, then makes a local gesture
-  that calls `player.openPairingWindow()`. The window lasts ~5 minutes and
-  closes early after a completed pairing, five wrong codes, a drop of the
-  connection that used it, or `cancelPairing()`.
+  this device's fixed 8-digit code into the server and opens a pairing window
+  on this device.
 
-Some attempts are **held back**: the SDK withholds `client/pair-init`,
-signalling `client/pair-pending` meanwhile and firing `onPairing("pending")`.
-A static pairing code attempt waits for an open pairing window. After 20
-dynamic pairing code rounds without a correct code, dynamic pairing code
-attempts wait for `releasePairingHold()`, which also resets the count. Call it
-only on a deliberate action on the device.
+Both code methods wait for a **pairing window**, which `openPairingWindow()`
+opens. Until then the SDK withholds `client/pair-init`, signals
+`client/pair-pending` and fires `onPairing("pending")`, so the app can ask the
+operator to press its pairing button. Call `openPairingWindow()` only on a
+deliberate action on the device, never on page load or from `onPairing`, since
+the window is what keeps a server from starting code pairing by itself.
+
+A window lasts 5 minutes and also closes on a completed pairing,
+`cancelPairing()` or `destroy()`. It survives a dropped connection. After 5
+wrong static codes or 20 dynamic rounds without a correct code it admits no
+more attempts, and pairing needs a new window. An attempt that is already
+running may outlast its window.
 
 ```typescript
 console.log('Client ID:', player.clientId);              // 43-char base64url pubkey
@@ -297,10 +302,8 @@ console.log('Pairing token:', player.pairingToken);      // spec version 0
 // Rotate the Pairing PSK (e.g. if the token may have leaked)
 const newToken = player.rotatePairingPsk();
 
-player.openPairingWindow();                      // operator gesture for a static code attempt
-player.releasePairingHold();                     // operator action after the round limit
+player.openPairingWindow();                      // operator gesture that admits code pairing
 player.cancelPairing();                          // close the window and abort any attempt
-player.isRoundLimitReached();                    // held back after 20 rounds without a correct code
 ```
 
 Pairing requires a server speaking the current specification. A non-compliant

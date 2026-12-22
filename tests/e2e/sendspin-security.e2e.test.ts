@@ -468,6 +468,7 @@ describe("Sendspin encryption and pairing E2E (aiosendspin)", () => {
         },
       });
 
+      connection.core.openPairingWindow();
       await server.beginCodePairing("dynamic_pairing_code");
       expect((await server.waitForCodeRequest()).status).toBe("code_requested");
       await waitFor(() => pins.length === 1);
@@ -500,32 +501,61 @@ describe("Sendspin encryption and pairing E2E (aiosendspin)", () => {
     TEST_TIMEOUT_MS,
   );
 
+  it("shows no Dynamic PIN before the pairing window opens", async () => {
+    const pins: string[] = [];
+    const connection = await connect({
+      clientName: "Dynamic PIN window client",
+      onPairingCode: (pin) => {
+        if (pin !== null) pins.push(pin);
+      },
+    });
+
+    await server.beginCodePairing("dynamic_pairing_code");
+    expect((await server.waitForCodeRequest(200)).status).toBe("timeout");
+    expect(connection.socket.readyState).toBe(WebSocket.OPEN);
+    expect(pins).toEqual([]);
+
+    connection.core.openPairingWindow();
+    expect((await server.waitForCodeRequest()).status).toBe("code_requested");
+    await waitFor(() => pins.length === 1);
+    expectPairingResult(await server.submitCode(pins[0]), "success");
+  });
+
   it(
-    "holds Dynamic PIN back at the round limit until released",
+    "runs a window out of Dynamic PIN rounds, then pairs in a new window",
     async () => {
-      const storage = memoryStorage();
-      storage.setItem(
-        "sendspin-pair-failures",
-        JSON.stringify({ dynamic_pin: 20 }),
-      );
       const pins: string[] = [];
+      const aborts: Array<string | undefined> = [];
       const connection = await connect({
         clientName: "Dynamic PIN round limit client",
-        storage,
         onPairingCode: (pin) => {
           if (pin !== null) pins.push(pin);
         },
+        onPairing: (event, detail) => {
+          if (event === "aborted") aborts.push(detail);
+        },
       });
-      expect(connection.core.isRoundLimitReached()).toBe(true);
+
+      connection.core.openPairingWindow();
+      await server.beginCodePairing("dynamic_pairing_code");
+      expect((await server.waitForCodeRequest()).status).toBe("code_requested");
+      for (let round = 1; round <= 20; round++) {
+        await waitFor(() => pins.length === round);
+        const result = await server.submitCode(wrongPin(pins[0]));
+        if (round < 20) expect(result.status).toBe("code_requested");
+        else expect(result.status).not.toBe("code_requested");
+      }
+      expect(aborts).toEqual(["pairing_code_mismatch"]);
+      expect(connection.socket.readyState).toBe(WebSocket.OPEN);
 
       await server.beginCodePairing("dynamic_pairing_code");
       expect((await server.waitForCodeRequest(200)).status).toBe("timeout");
-      expect(connection.socket.readyState).toBe(WebSocket.OPEN);
+      expect(pins).toHaveLength(20);
 
-      connection.core.releasePairingHold();
+      connection.core.openPairingWindow();
       expect((await server.waitForCodeRequest()).status).toBe("code_requested");
-      await waitFor(() => pins.length === 1);
-      expectPairingResult(await server.submitCode(pins[0]), "success");
+      await waitFor(() => pins.length === 21);
+      expectPairingResult(await server.submitCode(pins[20]), "success");
     },
     TEST_TIMEOUT_MS,
   );
@@ -594,6 +624,7 @@ describe("Sendspin encryption and pairing E2E (aiosendspin)", () => {
         },
       });
 
+      connection.core.openPairingWindow();
       await server.beginCodePairing("dynamic_pairing_code");
       expect((await server.waitForCodeRequest()).status).toBe("code_requested");
       await waitFor(() => pins.length === 1);

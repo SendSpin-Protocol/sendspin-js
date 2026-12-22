@@ -490,7 +490,7 @@ describe("SendspinCore command + state forwarding", () => {
     core.disconnect();
   });
 
-  it("closes a bound pairing window when connect() replaces a live socket", async () => {
+  it("keeps the pairing window open when connect() replaces a live socket", async () => {
     core = new SendspinCore({
       url: "ws://h",
       staticPairingCode: "12345678",
@@ -513,8 +513,9 @@ describe("SendspinCore command + state forwarding", () => {
     expect(send.mock.lastCall?.[0].type).toBe("client/pair-init");
 
     await core.connect();
+    send.mockClear();
     activatePairing();
-    expect(send.mock.lastCall?.[0].type).toBe("client/pair-pending");
+    expect(send.mock.lastCall?.[0].type).toBe("client/pair-init");
     core.disconnect();
   });
 

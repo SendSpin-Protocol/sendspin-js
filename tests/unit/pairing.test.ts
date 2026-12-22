@@ -11,7 +11,6 @@ import type {
   PairCodeFormat,
   PairOutChannel,
   PairSecretLocation,
-  SendspinStorage,
 } from "../../src/types";
 import { CPace } from "../../src/core/pake/cpace";
 import {
@@ -86,15 +85,6 @@ function decodeTokenPayload(token: string): Uint8Array {
   return Uint8Array.from(out);
 }
 
-function memStorage(): SendspinStorage & { data: Map<string, string> } {
-  const data = new Map<string, string>();
-  return {
-    data,
-    getItem: (k) => data.get(k) ?? null,
-    setItem: (k, v) => void data.set(k, v),
-  };
-}
-
 type OnPin = (
   pin: string | null,
   languages?: string[],
@@ -102,7 +92,6 @@ type OnPin = (
 ) => void;
 
 interface SetupOpts {
-  storage?: SendspinStorage | null;
   onPairingCode?: OnPin | null;
   pairingCodeOutChannels?: PairOutChannel[];
   pairingCodeFormats?: PairCodeFormat[];
@@ -127,7 +116,6 @@ function setup(opts: SetupOpts = {}) {
     serverId: () => "SERVER_ID",
     handshakeHash: () => HANDSHAKE_HASH,
     aeadSeal,
-    storage: opts.storage ?? null,
     onPairingCode: onPairingCode as OnPin | null,
     pairingCodeOutChannels: opts.pairingCodeOutChannels,
     pairingCodeFormats: opts.pairingCodeFormats,
@@ -164,6 +152,21 @@ function serverPake(pin: string, index = 1, round = 1) {
     ada: CPACE_AD_A,
     adb: CPACE_AD_B,
   });
+}
+
+/** Exchange CPace shares with the manager, so server.tag() is ready to send. */
+function exchangeShares(ctx: ReturnType<typeof setup>, server: CPace): CPace {
+  ctx.mgr.onPairAuth({ pake_msg_1: base64urlEncode(server.publicShare) });
+  const auth = lastOfType(ctx.sent, "client/pair-auth")!;
+  server.derive(base64urlDecode(auth.payload!.pake_msg_2 as string));
+  return server;
+}
+
+/** Send a server_kc that fails to verify. */
+function failConfirm(server: CPace, mgr: PairingManager): void {
+  const badTag = server.tag().slice();
+  badTag[0] ^= 1;
+  mgr.onPairConfirm({ server_kc: base64urlEncode(badTag) });
 }
 
 describe("PairingManager (pairing_psk)", () => {
@@ -352,24 +355,39 @@ describe("PairingManager (dynamic_pairing_code)", () => {
       .at(-1)!;
   }
 
-  /** Send a server_kc that fails to verify. */
-  function failConfirm(server: CPace, mgr: PairingManager): void {
-    const badTag = server.tag().slice();
-    badTag[0] ^= 1;
-    mgr.onPairConfirm({ server_kc: base64urlEncode(badTag) });
-  }
-
-  function storedRounds(storage: { data: Map<string, string> }): number {
-    return JSON.parse(storage.data.get("sendspin-pair-failures")!).dynamic_pin;
-  }
-
-  function storageWithRounds(rounds: number) {
-    const storage = memStorage();
-    storage.setItem(
-      "sendspin-pair-failures",
-      JSON.stringify({ dynamic_pin: rounds }),
+  /** Run one round of the current attempt up to the server's confirmation. */
+  function startRound(
+    ctx: ReturnType<typeof setup>,
+    index: number,
+    round: number,
+  ): CPace {
+    ctx.mgr.onPairInit(
+      round === 1
+        ? { nonce_A: base64urlEncode(new Uint8Array(32).fill(0xa1)) }
+        : {},
     );
-    return storage;
+    return exchangeShares(ctx, serverPake(shownPin(ctx), index, round));
+  }
+
+  function failRound(
+    ctx: ReturnType<typeof setup>,
+    index: number,
+    round: number,
+  ): void {
+    failConfirm(startRound(ctx, index, round), ctx.mgr);
+  }
+
+  /** The number of failed rounds the open window takes before it aborts. */
+  function roundsLeft(ctx: ReturnType<typeof setup>, index: number): number {
+    const before = ctx.sent.length;
+    ctx.mgr.onActivate(["pairing"], dynamic());
+    for (let round = 1; round <= 25; round++) {
+      failRound(ctx, index, round);
+      if (ctx.sent.slice(before).some((m) => m.type === "pair/abort")) {
+        return round;
+      }
+    }
+    throw new Error("the window never ran out of rounds");
   }
 
   function runToConfirm(opts: SetupOpts = {}, languages?: unknown) {
@@ -378,6 +396,7 @@ describe("PairingManager (dynamic_pairing_code)", () => {
       ...opts,
     });
     ctx.mgr.onServerHello(languages);
+    ctx.mgr.openPairingWindow();
     ctx.mgr.onActivate(["pairing"], dynamic());
 
     // client/pair-init carries commit_B = SHA-256(nonce_B).
@@ -400,8 +419,7 @@ describe("PairingManager (dynamic_pairing_code)", () => {
   }
 
   it("completes the full flow and persists the long-term PSK", () => {
-    const storage = memStorage();
-    const ctx = runToConfirm({ storage });
+    const ctx = runToConfirm();
     const {
       mgr,
       sent,
@@ -455,6 +473,7 @@ describe("PairingManager (dynamic_pairing_code)", () => {
       onPairingCode: vi.fn(),
       pairingCodeFormats: ["qr_code"],
     });
+    mgr.openPairingWindow();
     mgr.onActivate(["pairing"], {
       method: "dynamic_pairing_code",
       format: "qr_code",
@@ -568,75 +587,154 @@ describe("PairingManager (dynamic_pairing_code)", () => {
     expect(ctx.close).toHaveBeenCalled();
   });
 
-  it("aborts instead of retrying at the round limit", () => {
-    const storage = storageWithRounds(19);
-    const ctx = runToConfirm({ storage });
-    failConfirm(ctx.server, ctx.mgr);
+  it("waits for a pairing window before it starts or shows a code", () => {
+    const ctx = setup({ onPairingCode: vi.fn() });
+    ctx.mgr.onActivate(["pairing"], dynamic());
+    expect(ctx.sent).toEqual([
+      { type: "client/pair-pending", payload: { pairing_index: 1 } },
+    ]);
+    expect(ctx.events).toEqual(["pending"]);
+    expect(ctx.onPairingCode).not.toHaveBeenCalled();
+    expect(ctx.close).not.toHaveBeenCalled();
+
+    ctx.mgr.openPairingWindow();
+    expect(lastOfType(ctx.sent, "client/pair-init")!.payload).toMatchObject({
+      pairing_index: 1,
+    });
+    expect(ctx.events).toEqual(["pending", "started"]);
+  });
+
+  it("starts immediately when the window was already open", () => {
+    const ctx = setup({ onPairingCode: vi.fn() });
+    ctx.mgr.openPairingWindow();
+    ctx.mgr.onActivate(["pairing"], dynamic());
+    expect(lastOfType(ctx.sent, "client/pair-pending")).toBeUndefined();
+    expect(lastOfType(ctx.sent, "client/pair-init")).toBeDefined();
+  });
+
+  it("cancels the attempt from the started callback", () => {
+    const ctx = setup({
+      onPairingCode: vi.fn(),
+      onEvent: (e) => e === "started" && ctx.mgr.cancelPairing(),
+    });
+    ctx.mgr.openPairingWindow();
+    ctx.mgr.onActivate(["pairing"], dynamic());
+    expect(ctx.sent.map((m) => m.type)).toEqual([
+      "client/pair-init",
+      "pair/abort",
+    ]);
+  });
+
+  it("exhausts the window on its 20th failed round, and still offers the method", () => {
+    const ctx = setup({ onPairingCode: vi.fn() });
+    ctx.mgr.openPairingWindow();
+    expect(roundsLeft(ctx, 1)).toBe(20);
     expect(lastOfType(ctx.sent, "pair/abort")!.payload!.reason).toBe(
       "pairing_code_mismatch",
     );
-    expect(lastOfType(ctx.sent, "client/pair-retry")).toBeUndefined();
-    expect(ctx.mgr.isRoundLimitReached()).toBe(true);
-  });
+    expect(ctx.mgr.supportedPairMethods().dynamic_pairing_code).toBeDefined();
 
-  it("resets the round count when the server tag verifies", () => {
-    const storage = storageWithRounds(9);
-    const ctx = runToConfirm({ storage });
-    ctx.mgr.onPairConfirm({ server_kc: base64urlEncode(ctx.server.tag()) });
-    expect(storedRounds(storage)).toBe(0);
+    ctx.mgr.onActivate(["pairing"], dynamic());
+    expect(ctx.sent.at(-1)).toEqual({
+      type: "client/pair-pending",
+      payload: { pairing_index: 2 },
+    });
+
+    // A new window starts the waiting attempt with fresh counts.
+    ctx.mgr.openPairingWindow();
+    expect(ctx.sent.at(-1)!.type).toBe("client/pair-init");
+    ctx.mgr.onActivate(["playback"]);
+    expect(roundsLeft(ctx, 3)).toBe(20);
   });
 
   it("counts an abandoned attempt only once the code was shown", () => {
-    const storage = memStorage();
-    const ctx = setup({
-      onPairingCode: vi.fn(),
-      storage,
-    });
+    const ctx = setup({ onPairingCode: vi.fn() });
+    ctx.mgr.openPairingWindow();
     ctx.mgr.onActivate(["pairing"], dynamic());
     ctx.mgr.onActivate(["playback"]);
-    expect(storage.data.get("sendspin-pair-failures")).toBeUndefined();
 
     ctx.mgr.onActivate(["pairing"], dynamic());
     ctx.mgr.onPairInit({
       nonce_A: base64urlEncode(new Uint8Array(32).fill(0xa1)),
     });
     ctx.mgr.onActivate(["playback"]);
-    expect(storedRounds(storage)).toBe(1);
+    expect(roundsLeft(ctx, 3)).toBe(19);
   });
 
-  it("holds attempts back at the round limit until released, and still offers the method", () => {
-    const storage = storageWithRounds(20);
-    const { mgr, sent, events, close } = setup({
-      onPairingCode: vi.fn(),
-      storage,
-    });
-    expect(mgr.supportedPairMethods().dynamic_pairing_code).toBeDefined();
+  it("does not count the round whose server tag verified", () => {
+    const ctx = setup({ onPairingCode: vi.fn() });
+    ctx.mgr.openPairingWindow();
+    ctx.mgr.onActivate(["pairing"], dynamic());
+    failRound(ctx, 1, 1);
+    failRound(ctx, 1, 2);
+    const server = startRound(ctx, 1, 3);
+    ctx.mgr.onPairConfirm({ server_kc: base64urlEncode(server.tag()) });
+    ctx.mgr.onActivate(["playback"]);
+    expect(roundsLeft(ctx, 2)).toBe(18);
+  });
+
+  it("takes a verified round off its own window, not off a newer one", () => {
+    const ctx = runToConfirm();
+    ctx.mgr.openPairingWindow();
+    ctx.mgr.onPairConfirm({ server_kc: base64urlEncode(ctx.server.tag()) });
+    ctx.mgr.onActivate(["playback"]);
+    expect(roundsLeft(ctx, 2)).toBe(20);
+  });
+
+  it("keeps the window and its counts across a dropped connection", () => {
+    const ctx = setup({ onPairingCode: vi.fn() });
+    ctx.mgr.openPairingWindow();
+    ctx.mgr.onActivate(["pairing"], dynamic());
+    failRound(ctx, 1, 1);
+    failRound(ctx, 1, 2);
+    ctx.mgr.reset();
+    expect(roundsLeft(ctx, 1)).toBe(18);
+
+    ctx.mgr.reset();
+    ctx.mgr.onActivate(["pairing"], dynamic());
+    expect(ctx.sent.at(-1)!.type).toBe("client/pair-pending");
+  });
+
+  it("reports a waiting attempt lost with its connection, and nothing without one", () => {
+    const { mgr, events, details } = setup();
+    mgr.reset();
+    expect(events).toEqual([]);
 
     mgr.onActivate(["pairing"], dynamic());
-    expect(lastOfType(sent, "client/pair-pending")!.payload).toEqual({
-      pairing_index: 1,
-    });
-    expect(events).toContain("pending");
-    expect(close).not.toHaveBeenCalled();
-
-    // The static pairing window does not release a dynamic hold.
-    mgr.openPairingWindow();
-    expect(lastOfType(sent, "client/pair-init")).toBeUndefined();
-
-    mgr.releasePairingHold();
-    expect(lastOfType(sent, "client/pair-init")).toBeDefined();
-    expect(storedRounds(storage)).toBe(0);
+    mgr.reset();
+    mgr.reset();
+    expect(events).toEqual(["pending", "aborted"]);
+    expect(details.at(-1)).toBe("connection_reset");
   });
 
-  it("does not reset the round count on a release during an attempt", () => {
-    const storage = storageWithRounds(19);
-    const ctx = runToConfirm({ storage });
-    ctx.mgr.releasePairingHold();
-    expect(storedRounds(storage)).toBe(20);
+  it("gives a running attempt no extra rounds when a new window opens", () => {
+    const ctx = setup({ onPairingCode: vi.fn() });
+    ctx.mgr.openPairingWindow();
+    ctx.mgr.onActivate(["pairing"], dynamic());
+    for (let round = 1; round <= 19; round++) failRound(ctx, 1, round);
+    ctx.mgr.openPairingWindow();
+    expect(lastOfType(ctx.sent, "pair/abort")).toBeUndefined();
+    failRound(ctx, 1, 20);
+    expect(lastOfType(ctx.sent, "pair/abort")!.payload!.reason).toBe(
+      "pairing_code_mismatch",
+    );
+    // The new window is untouched by the old attempt.
+    expect(roundsLeft(ctx, 2)).toBe(20);
+  });
+
+  it("leaves no window open when a pairing completes after a second gesture", () => {
+    const ctx = runToConfirm();
+    ctx.mgr.openPairingWindow();
+    ctx.mgr.onPairConfirm({ server_kc: base64urlEncode(ctx.server.tag()) });
+    ctx.mgr.onPairFinalize();
+    expect(ctx.events).toContain("finalized");
+    ctx.mgr.onActivate(["pairing"], dynamic());
+    expect(ctx.sent.at(-1)!.type).toBe("client/pair-pending");
   });
 
   it("fails closed on a low-order server share", () => {
     const ctx = setup({ onPairingCode: vi.fn() });
+    ctx.mgr.openPairingWindow();
     ctx.mgr.onActivate(["pairing"], dynamic());
     ctx.mgr.onPairInit({
       nonce_A: base64urlEncode(new Uint8Array(32).fill(0xa1)),
@@ -652,6 +750,7 @@ describe("PairingManager (dynamic_pairing_code)", () => {
     const { mgr, sent, close } = setup({
       onPairingCode: vi.fn(),
     });
+    mgr.openPairingWindow();
     mgr.onActivate(["pairing"], dynamic());
     mgr.onPairConfirm({ server_kc: base64urlEncode(new Uint8Array(64)) });
     expect(lastOfType(sent, "pair/abort")).toBeUndefined();
@@ -677,6 +776,7 @@ describe("PairingManager (dynamic_pairing_code)", () => {
 
   it("keeps the connection open and advances pairing_index on a retry", () => {
     const ctx = setup({ onPairingCode: vi.fn() });
+    ctx.mgr.openPairingWindow();
     ctx.mgr.onActivate(["pairing"], dynamic());
     expect(
       lastOfType(ctx.sent, "client/pair-init")!.payload!.pairing_index,
@@ -722,6 +822,7 @@ describe("PairingManager (dynamic_pairing_code)", () => {
     ["server/pair-finalize", (mgr: PairingManager) => mgr.onPairFinalize()],
   ])("silently discards a stray %s after the client aborted", (_type, send) => {
     const ctx = setup({ onPairingCode: vi.fn() });
+    ctx.mgr.openPairingWindow();
     ctx.mgr.onActivate(["pairing"], dynamic());
     ctx.mgr.cancelPairing(); // attempt ends, connection stays open
     send(ctx.mgr);
@@ -730,6 +831,7 @@ describe("PairingManager (dynamic_pairing_code)", () => {
 
   it("stops discarding stray pairing messages at the next server/activate", () => {
     const ctx = setup({ onPairingCode: vi.fn() });
+    ctx.mgr.openPairingWindow();
     ctx.mgr.onActivate(["pairing"], dynamic());
     ctx.mgr.cancelPairing();
     ctx.mgr.onActivate(["playback"]);
@@ -755,6 +857,11 @@ describe("PairingManager (static_pairing_code)", () => {
     server.derive(base64urlDecode(auth.payload!.pake_msg_2 as string));
     ctx.mgr.onPairConfirm({ server_kc: base64urlEncode(server.tag()) });
     return server;
+  }
+
+  /** Run the current attempt up to a server_kc that fails. */
+  function failAttempt(ctx: ReturnType<typeof staticSetup>, index: number) {
+    failConfirm(exchangeShares(ctx, serverPake(STATIC_PIN, index)), ctx.mgr);
   }
 
   it("signals pair-pending and waits for the gesture before sending pair-init", () => {
@@ -823,27 +930,15 @@ describe("PairingManager (static_pairing_code)", () => {
     expect(lastOfType(ctx.sent, "client/pair-init")).toBeDefined();
   });
 
-  it("keeps no round count: a mismatch aborts without counting", () => {
-    const storage = memStorage();
-    const ctx = setup({
-      onPairingCode: null,
-      staticPairingCode: STATIC_PIN,
-      storage,
-    });
+  it("aborts on a wrong code without asking for another round", () => {
+    const ctx = staticSetup();
     ctx.mgr.onActivate(["pairing"], { method: "static_pairing_code" });
     ctx.mgr.openPairingWindow();
-    const server = serverPake(STATIC_PIN);
-    ctx.mgr.onPairAuth({ pake_msg_1: base64urlEncode(server.publicShare) });
-    const auth = lastOfType(ctx.sent, "client/pair-auth")!;
-    server.derive(base64urlDecode(auth.payload!.pake_msg_2 as string));
-    const badTag = server.tag().slice();
-    badTag[0] ^= 1;
-    ctx.mgr.onPairConfirm({ server_kc: base64urlEncode(badTag) });
-
+    failAttempt(ctx, 1);
     expect(lastOfType(ctx.sent, "pair/abort")!.payload!.reason).toBe(
       "pairing_code_mismatch",
     );
-    expect(storage.data.get("sendspin-pair-failures")).toBeUndefined();
+    expect(lastOfType(ctx.sent, "client/pair-retry")).toBeUndefined();
   });
 
   it("closes the window on a completed pairing", () => {
@@ -858,7 +953,7 @@ describe("PairingManager (static_pairing_code)", () => {
     expect(inits).toHaveLength(1);
   });
 
-  it("closes the window on its fifth failed attempt", () => {
+  it("exhausts the window on its fifth failed attempt", () => {
     const ctx = staticSetup();
     ctx.mgr.openPairingWindow();
     for (let index = 1; index <= 5; index++) {
@@ -866,43 +961,54 @@ describe("PairingManager (static_pairing_code)", () => {
       expect(
         lastOfType(ctx.sent, "client/pair-init")!.payload!.pairing_index,
       ).toBe(index);
-      const server = serverPake(STATIC_PIN, index);
-      ctx.mgr.onPairAuth({ pake_msg_1: base64urlEncode(server.publicShare) });
-      const auth = lastOfType(ctx.sent, "client/pair-auth")!;
-      server.derive(base64urlDecode(auth.payload!.pake_msg_2 as string));
-      const badTag = server.tag().slice();
-      badTag[0] ^= 1;
-      ctx.mgr.onPairConfirm({ server_kc: base64urlEncode(badTag) });
+      failAttempt(ctx, index);
     }
     ctx.mgr.onActivate(["pairing"], { method: "static_pairing_code" });
     expect(lastOfType(ctx.sent, "client/pair-pending")!.payload).toEqual({
       pairing_index: 6,
     });
-  });
-
-  it("closes the window when the connection carrying its attempt drops", () => {
-    const ctx = staticSetup();
     ctx.mgr.openPairingWindow();
-    ctx.mgr.onActivate(["pairing"], { method: "static_pairing_code" });
-    ctx.mgr.onConnectionClosed();
-    ctx.mgr.onActivate(["pairing"], { method: "static_pairing_code" });
-    expect(lastOfType(ctx.sent, "client/pair-pending")).toBeDefined();
+    expect(lastOfType(ctx.sent, "client/pair-init")!.payload).toEqual({
+      pairing_index: 6,
+    });
   });
 
-  it("keeps the window bound when reopened during an attempt", () => {
+  it("counts a failed attempt in the window it started in", () => {
     const ctx = staticSetup();
     ctx.mgr.openPairingWindow();
     ctx.mgr.onActivate(["pairing"], { method: "static_pairing_code" });
     ctx.mgr.openPairingWindow();
-    ctx.mgr.onConnectionClosed();
+    failAttempt(ctx, 1);
+    for (let index = 2; index <= 6; index++) {
+      ctx.mgr.onActivate(["pairing"], { method: "static_pairing_code" });
+      expect(ctx.sent.at(-1)!.type).toBe("client/pair-init");
+      failAttempt(ctx, index);
+    }
     ctx.mgr.onActivate(["pairing"], { method: "static_pairing_code" });
-    expect(lastOfType(ctx.sent, "client/pair-pending")).toBeDefined();
+    expect(ctx.sent.at(-1)!.type).toBe("client/pair-pending");
+  });
+
+  it("keeps the window and its counts when the connection of an attempt drops", () => {
+    const ctx = staticSetup();
+    ctx.mgr.openPairingWindow();
+    for (let index = 1; index <= 4; index++) {
+      ctx.mgr.onActivate(["pairing"], { method: "static_pairing_code" });
+      failAttempt(ctx, index);
+    }
+    ctx.mgr.onActivate(["pairing"], { method: "static_pairing_code" });
+    ctx.mgr.reset();
+
+    ctx.mgr.onActivate(["pairing"], { method: "static_pairing_code" });
+    expect(lastOfType(ctx.sent, "client/pair-pending")).toBeUndefined();
+    failAttempt(ctx, 1);
+    ctx.mgr.onActivate(["pairing"], { method: "static_pairing_code" });
+    expect(ctx.sent.at(-1)!.type).toBe("client/pair-pending");
   });
 
   it("keeps a window with no attempt open across a drop", () => {
     const ctx = staticSetup();
     ctx.mgr.openPairingWindow();
-    ctx.mgr.onConnectionClosed();
+    ctx.mgr.reset();
     ctx.mgr.onActivate(["pairing"], { method: "static_pairing_code" });
     expect(lastOfType(ctx.sent, "client/pair-pending")).toBeUndefined();
     expect(lastOfType(ctx.sent, "client/pair-init")).toBeDefined();
@@ -925,6 +1031,7 @@ describe("PairingManager timers", () => {
     const { mgr, sent, close } = setup({
       onPairingCode: vi.fn(),
     });
+    mgr.openPairingWindow();
     mgr.onActivate(["pairing"], dynamic());
     vi.advanceTimersByTime(120_000);
     expect(lastOfType(sent, "pair/abort")!.payload!.reason).toBe(
@@ -937,6 +1044,7 @@ describe("PairingManager timers", () => {
     const { mgr, sent, onPairingCode } = setup({
       onPairingCode: vi.fn(),
     });
+    mgr.openPairingWindow();
     mgr.onActivate(["pairing"], dynamic());
     vi.advanceTimersByTime(60_000);
     mgr.onPairInit({ nonce_A: base64urlEncode(new Uint8Array(32).fill(0xa1)) });
@@ -966,6 +1074,46 @@ describe("PairingManager timers", () => {
     // Window expired: the attempt waits for a fresh gesture.
     expect(lastOfType(ctx.sent, "client/pair-init")).toBeUndefined();
     expect(ctx.close).not.toHaveBeenCalled();
+  });
+
+  it("lets a running attempt outlive its window, but admits no other", () => {
+    const { mgr, sent, events } = setup({ onPairingCode: vi.fn() });
+    mgr.openPairingWindow();
+    vi.advanceTimersByTime(250_000);
+    mgr.onActivate(["pairing"], dynamic());
+    vi.advanceTimersByTime(60_000); // the window ends at 300 s
+    mgr.onPairInit({ nonce_A: base64urlEncode(new Uint8Array(32).fill(0xa1)) });
+    expect(lastOfType(sent, "pair/abort")).toBeUndefined();
+    expect(events).toEqual(["started"]);
+
+    mgr.onActivate(["pairing"], dynamic());
+    expect(sent.at(-1)!.type).toBe("client/pair-pending");
+  });
+
+  it("admits nothing after the window's lifetime even if its timer is late", () => {
+    const { mgr, sent, onPairingCode } = setup({ onPairingCode: vi.fn() });
+    mgr.openPairingWindow();
+    vi.setSystemTime(Date.now() + 300_000); // the device slept, no timer ran
+    mgr.onActivate(["pairing"], dynamic());
+    expect(sent.map((m) => m.type)).toEqual(["client/pair-pending"]);
+    expect(onPairingCode).not.toHaveBeenCalled();
+  });
+
+  it("gives a reopened window its full lifetime", () => {
+    const { mgr, sent } = setup({ onPairingCode: vi.fn() });
+    mgr.openPairingWindow();
+    vi.advanceTimersByTime(200_000);
+    mgr.openPairingWindow();
+    vi.advanceTimersByTime(200_000);
+    mgr.onActivate(["pairing"], dynamic());
+    expect(sent.at(-1)!.type).toBe("client/pair-init");
+  });
+
+  it("leaves no timer behind after cancelPairing", () => {
+    const { mgr } = setup({ onPairingCode: vi.fn() });
+    mgr.openPairingWindow();
+    mgr.cancelPairing();
+    expect(vi.getTimerCount()).toBe(0);
   });
 
   it("waits indefinitely for the gesture, leaving the timeout to the server", () => {
