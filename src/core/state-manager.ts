@@ -5,6 +5,7 @@ import type {
   ServerStateMetadata,
   GroupUpdatePayload,
 } from "../types.js";
+import { cleanTextFields } from "./plain-text.js";
 import type { VolumeStore } from "./volume-store.js";
 
 export function clampVolume(volume: number): number {
@@ -261,7 +262,11 @@ export class StateManager {
   ): void {
     let applied = update;
     if (update.metadata !== undefined) {
-      const { metadata, ...rest } = update;
+      const { metadata: received, ...rest } = update;
+      const metadata =
+        received &&
+        cleanTextFields(received, ["title", "artist", "album_artist", "album"]);
+      applied = { ...rest, metadata };
       if (metadataDelayMs === null) {
         this.heldMetadata.push(metadata);
         applied = rest;
@@ -343,7 +348,10 @@ export class StateManager {
 
   // Update group state (merges delta, null clears fields)
   updateGroupState(update: GroupUpdatePayload): void {
-    this._groupState = applyDiff(this._groupState, update);
+    this._groupState = applyDiff(
+      this._groupState,
+      cleanTextFields(update, ["group_name"]),
+    );
     this.notifyStateChange();
   }
 

@@ -195,6 +195,23 @@ describe("SendspinTransport", () => {
     error.mockRestore();
   });
 
+  it("labels an unknown server/error reason as text the server sent", () => {
+    const h = harness();
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    h.transport.start();
+    h.transport.handleRaw({
+      data: JSON.stringify({
+        type: "server/error",
+        payload: { reason: "busy\n\u001b[31mretry\u009b" },
+      }),
+    } as MessageEvent);
+    expect(error).toHaveBeenCalledExactlyOnceWith(
+      expect.stringMatching(/Text the server sent: "busy \[31mretry "$/),
+    );
+    expect(h.ws.disconnected).toBe(true);
+    error.mockRestore();
+  });
+
   it("closes when the next handshake message times out", () => {
     vi.useFakeTimers();
     try {
