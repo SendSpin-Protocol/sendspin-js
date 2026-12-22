@@ -35,6 +35,7 @@ function makeStreamHandler(): StreamHandler &
     handleSyncDelayChange: vi.fn(),
     handleTimeSynchronized: vi.fn(),
     getSyncDelayMs: vi.fn(() => 0),
+    measureOutputBufferMs: vi.fn(() => 0),
   } as StreamHandler & Record<string, ReturnType<typeof vi.fn>>;
 }
 
@@ -61,6 +62,7 @@ function makeStreamHandlerWithDelay(
     handleSyncDelayChange: vi.fn(),
     handleTimeSynchronized: vi.fn(),
     getSyncDelayMs: vi.fn(() => syncDelayMs),
+    measureOutputBufferMs: vi.fn(() => 0),
   } as StreamHandler & Record<string, ReturnType<typeof vi.fn>>;
 }
 

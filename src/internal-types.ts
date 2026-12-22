@@ -24,4 +24,5 @@ export interface StreamHandler {
   handleSyncDelayChange(delayMs: number): void;
   handleTimeSynchronized(): void;
   getSyncDelayMs(): number;
+  measureOutputBufferMs(): number;
 }

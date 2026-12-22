@@ -503,6 +503,9 @@ export interface SendspinPlayerConfig extends SendspinCoreConfig {
    * Note: API reliability varies by browser/platform. But generally works well,
    * especially on modern mobile browsers.
    *
+   * Turning this off does not lower the reported lead time, which still covers
+   * the output latency the browser reports (see `requiredLeadTimeMs`).
+   *
    * Default: true
    */
   useOutputLatencyCompensation?: boolean;
@@ -748,6 +751,10 @@ export interface SendspinCoreConfig {
   /**
    * Minimum startup lead time in milliseconds reported to the server via
    * client/state (codec init, decode warmup, audio backend buffering, DAC).
+   * SendspinPlayer reports at least the output latency the browser reports plus
+   * 50 ms, since that audio still plays after a stream/clear. Browsers can
+   * report too little, so set a value that covers the outputs you support.
+   * SendspinCore reports this value as is, so it must cover your own output.
    * Can be updated at runtime via setRequiredLeadTimeMs.
    * Default: 250.
    */
