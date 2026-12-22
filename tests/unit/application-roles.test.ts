@@ -90,6 +90,9 @@ afterEach(() => {
 describe("application role registration", () => {
   it.each([
     ["a name without a leading underscore", [{ id: "example@v1" }]],
+    ["a misspelled spec role", [{ id: "visualiser@_x" }]],
+    ["a name every object inherits", [{ id: "constructor@_x" }]],
+    ["a spec role with a reserved version", [{ id: "visualizer@v1" }]],
     ["a name without a version", [{ id: "_example" }]],
     ["a built-in role with a reserved version", [{ id: "player@v2" }]],
     [
@@ -112,6 +115,53 @@ describe("application role registration", () => {
     expect(
       () => new SendspinCore({ url: "ws://h", applicationRoles: roles }),
     ).toThrow();
+  });
+
+  it.each([
+    ["player", [4, 5, 6, 7]],
+    ["source", [12, 13, 14, 15]],
+    ["controller", []],
+    ["metadata", []],
+    ["artwork", [8, 9, 10, 11]],
+    ["visualizer", [16, 17, 18, 19, 20]],
+    ["color", []],
+  ])("advertises a custom version of the %s role", (name, binaryMessageIds) => {
+    const id = `${name}@_x`;
+    const { route, sent } = track(
+      setup([
+        makeRole(id, {
+          binaryMessageIds: [...binaryMessageIds, 200],
+          support: { size: 1 },
+        }),
+      ]),
+    );
+    route("server/hello", { name: "Server" });
+
+    const hello = sent("client/hello")[0][0].payload;
+    expect(hello.supported_roles).toContain(id);
+    expect(hello[`${id}_support`]).toEqual({ size: 1 });
+  });
+
+  it.each([
+    ["player", [3, 8]],
+    ["source", [11, 16]],
+    ["controller", [4]],
+    ["metadata", [4]],
+    ["artwork", [7, 12]],
+    ["visualizer", [15, 21, 23, 24]],
+    ["color", [16]],
+  ])("rejects binary IDs outside the %s role", (name, ids) => {
+    for (const binaryId of ids) {
+      expect(() =>
+        setup([{ id: `${name}@_x`, binaryMessageIds: [binaryId] }]),
+      ).toThrow(RangeError);
+    }
+  });
+
+  it("names the spec roles when it rejects an unknown one", () => {
+    expect(() => setup([{ id: "visualiser@_x" }])).toThrow(
+      /player, source, controller, metadata, artwork, visualizer, color/,
+    );
   });
 
   it.each([
@@ -485,6 +535,174 @@ describe("application role messages", () => {
     expect(() =>
       role.session!.sendBinaryMessage(201, Uint8Array.of(1)),
     ).toThrow();
+  });
+});
+
+describe("custom versions of spec roles the SDK does not implement", () => {
+  const VISUALIZER = "visualizer@_x";
+  const SOURCE = "source@_x";
+
+  function syncClock(core: SendspinCore): void {
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const { timeFilter } = core as any;
+    vi.spyOn(timeFilter, "is_synchronized", "get").mockReturnValue(true);
+  }
+
+  it("runs a visualizer stream from activation to removal", () => {
+    const state = { types: ["loudness"], rate_max: 30 };
+    const role = makeRole(VISUALIZER, {
+      binaryMessageIds: [16, 17],
+      getState: () => state,
+    });
+    const t = track(setup([role]));
+    t.route("server/hello", { name: "Server" });
+    t.activate([VISUALIZER]);
+    expect(t.sent("client/state")[0][0].payload.visualizer).toEqual(state);
+
+    t.route("stream/start", { server_transmitted: 10, visualizer: state });
+    const frame = [0, 0, 0, 0, 0, 0, 0, 9, 255, 255];
+    t.deliverBinary([16, ...frame], 1234);
+    t.route("stream/clear", { server_transmitted: 20, from_timestamp: 5 });
+    t.route("stream/clear", { server_transmitted: 30, roles: ["player"] });
+    t.route("stream/end", { roles: ["visualizer"] });
+    t.activate([]);
+    t.deliverBinary([16, ...frame]);
+
+    expect(role.onStreamStart).toHaveBeenCalledExactlyOnceWith(
+      state,
+      false,
+      10,
+    );
+    expect(role.onBinaryMessage).toHaveBeenCalledExactlyOnceWith(
+      16,
+      Uint8Array.from(frame),
+      1234,
+    );
+    expect(role.onStreamClear).toHaveBeenCalledExactlyOnceWith(20, 5);
+    expect(role.onStreamEnd).toHaveBeenCalledOnce();
+    expect(role.onDeactivate).toHaveBeenCalledOnce();
+  });
+
+  it("gives a visualizer no stream without 'playback' and ends one that loses it", () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const role = makeRole(VISUALIZER, { binaryMessageIds: [16] });
+    const t = track(setup([role]));
+    t.activate([VISUALIZER], []);
+    t.route("stream/start", { server_transmitted: 0, visualizer: {} });
+    t.deliverBinary([16, 1]);
+    expect(role.onStreamStart).not.toHaveBeenCalled();
+    expect(role.onBinaryMessage).not.toHaveBeenCalled();
+
+    t.activate([VISUALIZER]);
+    t.route("stream/start", { server_transmitted: 0, visualizer: {} });
+    t.activate([VISUALIZER], []);
+    expect(role.onStreamEnd).toHaveBeenCalledOnce();
+  });
+
+  it("keeps an artwork stream without 'playback' and through a stream/clear for all roles", () => {
+    const role = makeRole("artwork@_x", { binaryMessageIds: [8] });
+    const t = track(setup([role]));
+    t.activate(["artwork@_x"]);
+    t.route("stream/start", { server_transmitted: 0, artwork: {} });
+
+    t.route("stream/clear", { server_transmitted: 1 });
+    t.activate(["artwork@_x"], []);
+    t.deliverBinary([8, 2]);
+
+    expect(role.onStreamClear).not.toHaveBeenCalled();
+    expect(role.onStreamEnd).not.toHaveBeenCalled();
+    expect(role.onBinaryMessage).toHaveBeenCalledOnce();
+  });
+
+  it("routes server/state to a color version", () => {
+    const role = makeRole("color@_x", { binaryMessageIds: [] });
+    const t = track(setup([role]));
+    t.activate(["color@_x"], []);
+
+    t.route("server/state", { color: { primary: [1, 2, 3] } });
+
+    expect(role.onServerState).toHaveBeenCalledExactlyOnceWith({
+      primary: [1, 2, 3],
+    });
+  });
+
+  it("holds the first client/state of a source until the clock syncs", () => {
+    const role = makeRole(SOURCE, {
+      binaryMessageIds: [12],
+      getState: () => ({ signal: "present" }),
+    });
+    const t = track(setup([role]));
+    t.activate([SOURCE]);
+    expect(t.sent("client/state")).toHaveLength(0);
+
+    syncClock(t.core);
+    role.session!.sendState();
+    expect(t.sent("client/state")[0][0].payload.source).toEqual({
+      signal: "present",
+    });
+  });
+
+  it("ends a source stream when the server drops 'playback'", () => {
+    const role = makeRole(SOURCE, {
+      binaryMessageIds: [12],
+      onStreamEnd: vi.fn(() => role.session!.endClientStream()),
+    });
+    const t = track(setup([role]));
+    t.activate([SOURCE]);
+    t.route("server/command", { source: { command: "start" } });
+    role.session!.startClientStream({ codec: "pcm" });
+    role.session!.sendBinaryMessage(12, Uint8Array.of(1));
+    expect(t.sendBinary).toHaveBeenCalledOnce();
+
+    t.activate([SOURCE], []);
+    expect(t.sent("client-stream/end")).toEqual([
+      [{ type: "client-stream/end", payload: { roles: ["source"] } }, SOURCE],
+    ]);
+    expect(role.onStreamEnd).toHaveBeenCalledOnce();
+    expect(role.onDeactivate).not.toHaveBeenCalled();
+
+    t.route("server/command", { source: { command: "start" } });
+    t.route("server/command", { source: { command: "stop" } });
+    role.session!.startClientStream({ codec: "pcm" });
+    role.session!.sendBinaryMessage(12, Uint8Array.of(1));
+    expect(vi.mocked(role.onServerCommand!).mock.calls).toEqual([
+      [{ command: "start" }],
+      [{ command: "stop" }],
+    ]);
+    expect(t.sent("client-stream/start")).toHaveLength(1);
+    expect(t.sendBinary).toHaveBeenCalledOnce();
+
+    t.activate([SOURCE]);
+    role.session!.sendBinaryMessage(12, Uint8Array.of(1));
+    expect(t.sendBinary).toHaveBeenCalledOnce();
+    t.route("server/command", { source: { command: "start" } });
+    role.session!.startClientStream({ codec: "pcm" });
+    role.session!.sendBinaryMessage(12, Uint8Array.of(1));
+    expect(t.sendBinary).toHaveBeenCalledTimes(2);
+  });
+
+  it("lets an application-specific role stream to the server without 'playback'", () => {
+    const role = makeRole("_example_mic@v1");
+    const t = track(setup([role]));
+    t.activate(["_example_mic@v1"], []);
+
+    role.session!.startClientStream({});
+    role.session!.sendBinaryMessage(200, Uint8Array.of(1));
+
+    expect(t.sent("client-stream/start")).toHaveLength(1);
+    expect(t.sendBinary).toHaveBeenCalledOnce();
+  });
+
+  it("tells a source with a pending start that 'playback' was dropped", () => {
+    const role = makeRole(SOURCE, { binaryMessageIds: [12] });
+    const t = track(setup([role]));
+    t.activate([SOURCE]);
+    t.route("server/command", { source: { command: "start" } });
+
+    t.activate([SOURCE], []);
+
+    expect(role.onStreamEnd).toHaveBeenCalledOnce();
+    expect(t.sent("client-stream/end")).toHaveLength(0);
   });
 });
 

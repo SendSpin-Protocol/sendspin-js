@@ -5,10 +5,17 @@ const ROLE_ID = /^([^@]+)@([^@]+)$/;
 const ROLE_ID_CHARS = /^[!#-[\]-~]{1,64}$/;
 const MIN_BINARY_ID = 192;
 const MAX_BINARY_ID = 255;
-// Binary message IDs a custom version of a built-in role shares with it.
-const BUILT_IN_BINARY_IDS: Record<string, [number, number]> = {
-  player: [4, 7],
-};
+// Every role the spec defines, with the binary message IDs its versions share.
+const SPEC_ROLES = new Map<string, [number, number] | null>([
+  ["player", [4, 7]],
+  ["source", [12, 15]],
+  ["controller", null],
+  ["metadata", null],
+  ["artwork", [8, 11]],
+  // The spec allots 16-23, but forbids using 21-23 until it assigns them.
+  ["visualizer", [16, 20]],
+  ["color", null],
+]);
 const DEFAULT_CLEARED_FAMILIES = ["player", "visualizer"];
 // Families whose streams carry data only while 'playback' is in activities.
 const PLAYBACK_FAMILIES = new Set(["player", "visualizer"]);
@@ -29,10 +36,11 @@ interface Activation {
 
 const familyOf = (id: string): string => id.split("@")[0];
 
-function validate(
-  roles: ApplicationRole[],
-  builtInFamilies: ReadonlySet<string>,
-): void {
+/** Whether the role captures audio, which it may stream only while 'playback' is in activities. */
+export const isSourceRole = (id?: string): boolean =>
+  id !== undefined && familyOf(id) === "source";
+
+function validate(roles: ApplicationRole[]): void {
   const ids = new Set<string>();
   const binaryOwners = new Map<number, string>();
   for (const role of roles) {
@@ -46,28 +54,25 @@ function validate(
       !family ||
       !(
         family.startsWith("_") ||
-        (builtInFamilies.has(family) && version.startsWith("_"))
+        (SPEC_ROLES.has(family) && version.startsWith("_"))
       )
     ) {
       throw new Error(
-        `Application role id ${JSON.stringify(role.id)} must be "_<name>@<version>", or "<built-in role>@_<version>" such as "player@_experimental"`,
+        `Application role id ${JSON.stringify(role.id)} must be "_<name>@<version>", or "<spec role>@_<version>" with one of the roles ${[...SPEC_ROLES.keys()].join(", ")}`,
       );
     }
     if (ids.has(role.id)) {
       throw new Error(`Application role ${role.id} is listed twice`);
     }
     ids.add(role.id);
-    const builtInIds = BUILT_IN_BINARY_IDS[family];
+    const specIds = SPEC_ROLES.get(family);
     for (const id of role.binaryMessageIds ?? []) {
-      const inBuiltInRange =
-        builtInIds !== undefined && id >= builtInIds[0] && id <= builtInIds[1];
+      const inSpecRange = specIds && id >= specIds[0] && id <= specIds[1];
       if (
         !Number.isInteger(id) ||
-        !(inBuiltInRange || (id >= MIN_BINARY_ID && id <= MAX_BINARY_ID))
+        !(inSpecRange || (id >= MIN_BINARY_ID && id <= MAX_BINARY_ID))
       ) {
-        const ranges = builtInIds
-          ? `${builtInIds[0]}-${builtInIds[1]} and `
-          : "";
+        const ranges = specIds ? `${specIds[0]}-${specIds[1]} and ` : "";
         throw new RangeError(
           `Application role ${role.id} binary message ID ${id} is outside ${ranges}${MIN_BINARY_ID}-${MAX_BINARY_ID}`,
         );
@@ -97,7 +102,7 @@ export class ApplicationRoles {
     private deps: ApplicationRoleDeps,
   ) {
     const builtInFamilies = new Set(builtIns.map((role) => familyOf(role.id)));
-    validate(appRoles, builtInFamilies);
+    validate(appRoles);
     const isBuiltInVersion = (role: ApplicationRole) =>
       builtInFamilies.has(familyOf(role.id));
     // Custom versions of built-in roles go first, so the server prefers them.
@@ -139,6 +144,15 @@ export class ApplicationRoles {
     for (const [role] of removed) this.active.delete(role);
     if (playbackDropped) {
       for (const [role, activation] of this.active) {
+        if (isSourceRole(role.id)) {
+          if (activation.clientStreamOpen) {
+            activation.clientStreamOpen = false;
+            this.deps.sendControl(clientStreamEnd(role), role.id);
+          }
+          // Called without an open stream too, since a 'start' may be pending.
+          call(role, "onStreamEnd", () => role.onStreamEnd?.());
+          continue;
+        }
         if (!activation.streamActive || !this.isPlaybackRole(role)) continue;
         console.warn(
           `Sendspin: server dropped 'playback' without stream/end for ${role.id}, so the server is non-compliant. Ending the stream.`,
@@ -219,7 +233,10 @@ export class ApplicationRoles {
           }
           break;
         case "server/command":
-          if (family in payload) {
+          if (
+            family in payload &&
+            (this.playback || !isSourceStart(role, payload[family]))
+          ) {
             call(role, "onServerCommand", () =>
               role.onServerCommand?.(payload[family]),
             );
@@ -284,6 +301,8 @@ export class ApplicationRoles {
     const family = familyOf(role.id);
     const deps = this.deps;
     const isActive = () => this.active.get(role) === activation;
+    const isSource = isSourceRole(role.id);
+    const mayStream = () => isActive() && (!isSource || this.playback);
     return {
       serverSupport: this.serverHello[`${role.id}_support`],
       sendCommand(command) {
@@ -302,10 +321,12 @@ export class ApplicationRoles {
             `Binary message ID ${id} is not assigned to ${role.id}`,
           );
         }
+        // The server closes the connection on source audio outside a stream.
+        if (isSource && !activation.clientStreamOpen) return;
         if (isActive()) deps.sendBinary(id, data, role.id);
       },
       startClientStream(config) {
-        if (!isActive()) return;
+        if (!mayStream()) return;
         activation.clientStreamOpen = true;
         deps.sendControl(
           { type: "client-stream/start", payload: { [family]: config } },
@@ -313,7 +334,7 @@ export class ApplicationRoles {
         );
       },
       endClientStream() {
-        if (!isActive()) return;
+        if (!mayStream()) return;
         activation.clientStreamOpen = false;
         deps.sendControl(clientStreamEnd(role), role.id);
       },
@@ -334,6 +355,13 @@ function call<T>(
     console.error(`Sendspin: role ${role.id} ${hook} threw`, e);
     return undefined;
   }
+}
+
+function isSourceStart(role: ApplicationRole, command: unknown): boolean {
+  return (
+    isSourceRole(role.id) &&
+    (command as { command?: unknown } | null)?.command === "start"
+  );
 }
 
 function clientStreamEnd(role: ApplicationRole): object {

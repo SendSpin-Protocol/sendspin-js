@@ -8,6 +8,7 @@ import { NoiseSession } from "./noise/session.js";
 import { base64urlEncode, base64urlDecode } from "./noise/base64url.js";
 import { SENTINEL_PSK_ID } from "./noise/constants.js";
 import { authorizeActivate } from "./activate-authorization.js";
+import { isSourceRole } from "./application-roles.js";
 import {
   BASE64URL_32_BYTES,
   activeRolesViolation,
@@ -118,6 +119,7 @@ export class SendspinTransport {
     body: Uint8Array;
     role?: string;
     alwaysReplay: boolean;
+    isSourceStream: boolean;
   }[] = [];
   private activeRoles: string[] = [];
 
@@ -474,12 +476,18 @@ export class SendspinTransport {
     }
     this.activeRoles = result.activeRoles;
     this.clearTimeout();
+    // A refused activation leaves the activities as they were.
+    const playbackDropped =
+      result.ok && !msg.payload.activities.includes("playback");
     const isActive = (queued: { role?: string }) =>
       queued.role !== undefined && this.activeRoles.includes(queued.role);
     const removedRoleEnds = this.outboundQueue.filter(
       (queued) => queued.alwaysReplay && !isActive(queued),
     );
-    const replay = this.outboundQueue.filter(isActive);
+    const replay = this.outboundQueue.filter(
+      (queued) =>
+        isActive(queued) && !(playbackDropped && queued.isSourceStream),
+    );
     this.quiesced = false;
     this.outboundQueue = [];
     // Sent before the activation, which may open a stream for a newer version of the role.
@@ -529,11 +537,12 @@ export class SendspinTransport {
       role,
       type !== "client/hello",
       type === "client-stream/end",
+      type === "client-stream/start" && isSourceRole(role),
     );
   }
 
   sendBinary(type: number, data: Uint8Array, role: string): void {
-    this.send(type, data, role, true, false);
+    this.send(type, data, role, true, false, isSourceRole(role));
   }
 
   private send(
@@ -542,6 +551,7 @@ export class SendspinTransport {
     role: string | undefined,
     holdable: boolean,
     alwaysReplay: boolean,
+    isSourceStream: boolean,
   ): void {
     if (this.state !== "transport" || !this.session) {
       console.warn("Sendspin: send before transport ready");
@@ -554,6 +564,7 @@ export class SendspinTransport {
         body: Uint8Array.from(body),
         role,
         alwaysReplay,
+        isSourceStream,
       });
       return;
     }

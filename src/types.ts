@@ -574,16 +574,22 @@ export interface ReconnectConfig {
 }
 
 /**
- * An application-specific role, advertised in client/hello after the built-in
- * roles, or a custom version of a built-in role, advertised ahead of it.
+ * An application-specific role, or a custom version of a role the spec defines.
+ * Advertised in client/hello after the built-in roles, except that a custom
+ * version of a built-in role goes ahead of it.
  * Callbacks are called as methods, so a class instance works.
  */
 export interface ApplicationRole {
-  /** Role name with an explicit version, such as "_example_display@v1", or a built-in role with a "_" version, such as "player@_experimental". */
+  /** Role name with an explicit version, such as "_example_display@v1", or a spec role (player, source, controller, metadata, artwork, visualizer or color) with a "_" version, such as "visualizer@_experimental". */
   id: string;
   /** Support object sent in client/hello under "<id>_support". */
   support?: object;
-  /** Binary message IDs (192-255, plus 4-7 for a player version) the role sends or receives. Versions of one family may share IDs, other families may not. */
+  /**
+   * Binary message IDs the role sends or receives, from 192-255. A version of
+   * a spec role may also use that role's IDs: player 4-7, artwork 8-11,
+   * source 12-15, visualizer 16-20. Versions of one family may share IDs,
+   * other families may not.
+   */
   binaryMessageIds?: number[];
   /** The role's client/state object, read for every client/state while the role is active. */
   getState?(): object;
@@ -591,7 +597,7 @@ export interface ApplicationRole {
   onActivate?(session: ApplicationRoleSession): void;
   /**
    * Called when the server removes the role or the connection closes. Stop all
-   * output, clear buffers and drop the role's server state.
+   * output and capture, clear buffers and drop the role's server state.
    */
   onDeactivate?(): void;
   onServerState?(state: unknown): void;
@@ -603,6 +609,12 @@ export interface ApplicationRole {
   ): void;
   /** fromTimestampUs is set when the server clears only data at or after that server time. */
   onStreamClear?(serverTransmittedUs: number, fromTimestampUs?: number): void;
+  /**
+   * Called for stream/end, and for a player or visualizer version whose stream
+   * is active when the server drops 'playback'. A source version gets it
+   * whenever the server drops 'playback', after the SDK ended its stream to the
+   * server: stop capturing and forget a pending 'start' command.
+   */
   onStreamEnd?(): void;
   /** data excludes the message ID byte. receivedAtUs is on the local clock. */
   onBinaryMessage?(id: number, data: Uint8Array, receivedAtUs: number): void;
@@ -619,9 +631,16 @@ export interface ApplicationRoleSession {
   sendCommand(command: object): void;
   /** Send client/state now if it changed. */
   sendState(): void;
-  /** Throws when the ID is not in the role's binaryMessageIds. */
+  /**
+   * Throws when the ID is not in the role's binaryMessageIds. For a source
+   * version, does nothing while its stream to the server is not open.
+   */
   sendBinaryMessage(id: number, data: Uint8Array): void;
-  /** Open the role's client-to-server stream, or update its configuration while open. */
+  /**
+   * Open the role's client-to-server stream, or update its configuration while
+   * open. For a source version, does nothing without the 'playback' activity.
+   * The SDK does not check that the server sent the 'start' each opening needs.
+   */
   startClientStream(config: object): void;
   endClientStream(): void;
   computeClientTime(serverTimeUs: number): number;
@@ -860,7 +879,8 @@ export interface SendspinCoreConfig {
   pairingPskLocations?: PairSecretLocation[];
 
   /**
-   * Application-specific roles to advertise and serve, in preference order.
+   * Application-specific roles, and custom versions of spec roles, to
+   * advertise and serve. List versions of one role in preference order.
    * The constructor throws a RangeError when their support objects push
    * client/hello over 16384 bytes of UTF-8 JSON or 10 levels of nesting.
    */
