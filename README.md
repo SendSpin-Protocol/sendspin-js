@@ -249,6 +249,8 @@ const player = new SendspinPlayer({
   // languages carries the operator's spoken-code preference, when the server sends one.
   // format is "digits" for a 6-digit code or "qr_code" for a pairing token to render as a QR code.
   onPairingCode: (code, languages, format) => showCodeDialog(code, languages, format),
+  // Hide everything a server controls while true (see below).
+  onOutputHold: (held) => document.body.classList.toggle('server-content-hidden', held),
   // Advertise "speaker" if the app can speak the code. `languages` says which language to use.
   pairingCodeOutChannels: ['display'],
   // Add "qr_code" if the app can render a QR code on its display.
@@ -294,6 +296,16 @@ A window lasts 5 minutes and also closes on a completed pairing,
 wrong static codes or 20 dynamic rounds without a correct code it admits no
 more attempts, and pairing needs a new window. An attempt that is already
 running may outlast its window.
+
+With dynamic pairing codes, a server could present a false code as artwork, text
+or audio. So while a window is open, or an attempt it admitted is running, the
+SDK silences its own audio, also with `useHardwareVolume`, and calls
+`onOutputHold(true)`. Until `onOutputHold(false)`, the app must hide everything
+a server controls: artwork, titles, the group name, the stream format, lyrics,
+visualizers, output of application roles and the system's media controls. An app
+that plays the audio of a `SendspinCore` itself must silence that too. Playback
+then comes back in sync. The hold can last several minutes, also after too many
+wrong codes, so offer a button that calls `cancelPairing()`.
 
 ```typescript
 console.log('Client ID:', player.clientId);              // 43-char base64url pubkey

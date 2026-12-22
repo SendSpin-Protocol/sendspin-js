@@ -81,6 +81,7 @@ Encryption and pairing options:
 - `storage`: Backing store for identity and PSKs
 - `onPairing`: Pairing lifecycle callback
 - `onPairingCode`: Enables the dynamic pairing code method, receives the derived code
+- `onOutputHold`: Tells the app to hide server-driven content while a pairing window is open
 - `staticPairingCode`: Enables the static pairing code method with a fixed 8-digit code
 
 ## Sendspin Protocol Specification

@@ -48,6 +48,8 @@ function applyDiff<T extends object>(existing: T, diff: Partial<T>): T {
 export class StateManager {
   private _volume: number = 100;
   private _muted: boolean = false;
+  /** Whether pairing silences all server audio. The reported volume and mute stay as they are. */
+  outputHeld: boolean = false;
   private _playerState: PlayerState = "synchronized";
   private _isPlaying: boolean = false;
   private _currentStreamFormat: StreamFormat | null = null;

@@ -99,6 +99,7 @@ interface SetupOpts {
   staticPairingCodeLocations?: PairSecretLocation[];
   pairingPskLocations?: PairSecretLocation[];
   onEvent?: (e: string) => void;
+  onOutputHold?: (held: boolean) => void;
 }
 
 function setup(opts: SetupOpts = {}) {
@@ -106,6 +107,7 @@ function setup(opts: SetupOpts = {}) {
   const sent: Array<{ type: string; payload?: Record<string, unknown> }> = [];
   const events: string[] = [];
   const details: Array<string | undefined> = [];
+  const holds: boolean[] = [];
   const close = vi.fn();
   const onPairingCode =
     opts.onPairingCode === undefined ? vi.fn() : opts.onPairingCode;
@@ -127,8 +129,12 @@ function setup(opts: SetupOpts = {}) {
       details.push(d);
       opts.onEvent?.(e);
     },
+    onOutputHold: (held) => {
+      holds.push(held);
+      opts.onOutputHold?.(held);
+    },
   });
-  return { store, sent, events, details, close, mgr, onPairingCode };
+  return { store, sent, events, details, holds, close, mgr, onPairingCode };
 }
 
 function lastOfType(
@@ -226,6 +232,23 @@ describe("PairingManager (pairing_psk)", () => {
     mgr.onAbort("pairing_code_mismatch");
     expect(close).not.toHaveBeenCalled();
     expect(events).toContain("aborted");
+  });
+
+  it.each([
+    ["attempt_timeout", "attempt_timeout"],
+    ["concurrent_attempt", "concurrent_attempt"],
+    ["method_not_supported", "method_not_supported"],
+    ["pairing_code_mismatch", "pairing_code_mismatch"],
+    ["user_cancelled", "user_cancelled"],
+    ["enter code 123-456", "unknown"],
+    ["toString", "unknown"],
+    ["", "unknown"],
+  ])("reports an inbound abort reason %j as %j", (reason, detail) => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const { details, mgr } = setup();
+    mgr.onActivate(["pairing"], { method: "pairing_psk" });
+    mgr.onAbort(reason);
+    expect(details.at(-1)).toBe(detail);
   });
 
   it("ignores an inbound pair/abort when no attempt is in progress", () => {
@@ -1020,6 +1043,164 @@ describe("PairingManager (static_pairing_code)", () => {
     ctx.mgr.cancelPairing();
     ctx.mgr.onActivate(["pairing"], { method: "static_pairing_code" });
     expect(lastOfType(ctx.sent, "client/pair-pending")).toBeDefined();
+  });
+});
+
+describe("PairingManager output hold", () => {
+  beforeEach(() => vi.useFakeTimers());
+  afterEach(() => vi.useRealTimers());
+
+  /** A dynamic attempt that shows its code and then outlives its window. */
+  function outlivingAttempt(opts: SetupOpts = {}) {
+    const ctx = setup({ onPairingCode: vi.fn(), ...opts });
+    ctx.mgr.openPairingWindow();
+    vi.advanceTimersByTime(250_000);
+    ctx.mgr.onActivate(["pairing"], dynamic());
+    ctx.mgr.onPairInit({
+      nonce_A: base64urlEncode(new Uint8Array(32).fill(0xa1)),
+    });
+    vi.advanceTimersByTime(60_000); // the window ends at 300 s
+    expect(ctx.holds).toEqual([true]);
+    return ctx;
+  }
+
+  it("holds from the window opening until it expires", () => {
+    const { mgr, holds } = setup();
+    mgr.openPairingWindow();
+    expect(holds).toEqual([true]);
+    vi.advanceTimersByTime(299_999);
+    expect(holds).toEqual([true]);
+    vi.advanceTimersByTime(1);
+    expect(holds).toEqual([true, false]);
+  });
+
+  it("does not hold while an attempt only waits for a window", () => {
+    const { mgr, holds } = setup();
+    mgr.onActivate(["pairing"], dynamic());
+    expect(holds).toEqual([]);
+  });
+
+  it("fires once when a second window replaces the first", () => {
+    const { mgr, holds } = setup();
+    mgr.openPairingWindow();
+    mgr.openPairingWindow();
+    expect(holds).toEqual([true]);
+    mgr.cancelPairing();
+    expect(holds).toEqual([true, false]);
+  });
+
+  it("never holds without the dynamic pairing code", () => {
+    const { mgr, holds } = setup({
+      onPairingCode: null,
+      staticPairingCode: "31415926",
+    });
+    mgr.openPairingWindow();
+    mgr.onActivate(["pairing"], { method: "static_pairing_code" });
+    mgr.cancelPairing();
+    expect(holds).toEqual([]);
+  });
+
+  it("holds during a static attempt when the dynamic code is offered too", () => {
+    const { mgr, holds } = setup({ staticPairingCode: "31415926" });
+    mgr.openPairingWindow();
+    mgr.onActivate(["pairing"], { method: "static_pairing_code" });
+    expect(holds).toEqual([true]);
+  });
+
+  it("holds before the attempt starts and releases after the code is hidden", () => {
+    const order: string[] = [];
+    const { mgr } = setup({
+      onPairingCode: (code) => order.push(code === null ? "hide" : "show"),
+      onEvent: (e) => order.push(e),
+      onOutputHold: (held) => order.push(held ? "hold" : "release"),
+    });
+    mgr.onActivate(["pairing"], dynamic());
+    mgr.openPairingWindow();
+    mgr.onPairInit({ nonce_A: base64urlEncode(new Uint8Array(32).fill(0xa1)) });
+    mgr.cancelPairing();
+    expect(order).toEqual([
+      "pending",
+      "hold",
+      "started",
+      "show",
+      "hide",
+      "release",
+      "aborted",
+    ]);
+  });
+
+  it("starts nothing when the app cancels from the hold callback", () => {
+    const ctx = setup({
+      onOutputHold: (held) => held && ctx.mgr.cancelPairing(),
+    });
+    ctx.mgr.onActivate(["pairing"], dynamic());
+    ctx.mgr.openPairingWindow();
+    expect(lastOfType(ctx.sent, "client/pair-init")).toBeUndefined();
+    expect(ctx.holds).toEqual([true, false]);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("releases on a completed pairing", () => {
+    const ctx = setup();
+    const { mgr, holds, onPairingCode } = ctx;
+    mgr.openPairingWindow();
+    mgr.onActivate(["pairing"], dynamic());
+    mgr.onPairInit({ nonce_A: base64urlEncode(new Uint8Array(32).fill(0xa1)) });
+    const pin = (onPairingCode as ReturnType<typeof vi.fn>).mock.calls[0][0];
+    const server = exchangeShares(ctx, serverPake(pin));
+    mgr.onPairConfirm({ server_kc: base64urlEncode(server.tag()) });
+    expect(holds).toEqual([true]);
+    mgr.onPairFinalize();
+    expect(holds).toEqual([true, false]);
+  });
+
+  it("releases even if hiding the code throws", () => {
+    const { mgr, holds } = outlivingAttempt({
+      onPairingCode: (code) => {
+        if (code === null) throw new Error("app bug");
+      },
+    });
+    expect(() => mgr.onAbort("user_cancelled")).toThrow("app bug");
+    expect(holds).toEqual([true, false]);
+  });
+
+  it("keeps holding while an exhausted window is open", () => {
+    const ctx = setup({ staticPairingCode: "31415926" });
+    const { mgr, holds, sent } = ctx;
+    mgr.openPairingWindow();
+    for (let index = 1; index <= 5; index++) {
+      mgr.onActivate(["pairing"], { method: "static_pairing_code" });
+      const server = exchangeShares(ctx, serverPake("00000000", index));
+      mgr.onPairConfirm({ server_kc: base64urlEncode(server.tag()) });
+    }
+    mgr.onActivate(["pairing"], dynamic());
+    expect(sent.at(-1)!.type).toBe("client/pair-pending");
+    expect(holds).toEqual([true]);
+    vi.advanceTimersByTime(300_000);
+    expect(holds).toEqual([true, false]);
+  });
+
+  it("keeps holding across a drop while the window is open", () => {
+    const { mgr, holds } = setup();
+    mgr.openPairingWindow();
+    mgr.onActivate(["pairing"], dynamic());
+    mgr.reset();
+    expect(holds).toEqual([true]);
+  });
+
+  it.each<[string, (mgr: PairingManager) => void]>([
+    ["a drop or re-handshake", (mgr) => mgr.reset()],
+    ["the attempt timeout", () => vi.advanceTimersByTime(120_000)],
+    ["leaving pairing", (mgr) => mgr.onActivate(["playback"])],
+    ["a newer attempt", (mgr) => mgr.onActivate(["pairing"], dynamic())],
+    ["a refused activation", (mgr) => mgr.onRefusedActivate()],
+    ["an abort from the server", (mgr) => mgr.onAbort("user_cancelled")],
+    ["a cancellation", (mgr) => mgr.cancelPairing()],
+    ["a protocol error", (mgr) => mgr.onPairFinalize()],
+  ])("releases an attempt that outlived its window on %s", (_label, end) => {
+    const { mgr, holds } = outlivingAttempt();
+    end(mgr);
+    expect(holds).toEqual([true, false]);
   });
 });
 

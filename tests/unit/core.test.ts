@@ -560,6 +560,29 @@ describe("SendspinCore command + state forwarding", () => {
     core.disconnect();
   });
 
+  it("reports the same volume, mute and availability while pairing holds the output", () => {
+    const order: string[] = [];
+    core = new SendspinCore({
+      url: "ws://h",
+      onPairingCode: () => undefined,
+      onOutputHold: () => order.push("app"),
+    });
+    core.onVolumeUpdate = () => order.push("audio");
+    const send = spySend(core);
+    activatePlayer(core, send);
+    core.openPairingWindow();
+    expect(core._stateManager.outputHeld).toBe(true);
+    expect(order).toEqual(["audio", "app"]);
+    expect(send).not.toHaveBeenCalled();
+
+    core.setVolume(40);
+    const { available, player } = send.mock.calls[0][0].payload;
+    expect(available).toBe(true);
+    expect(player).toMatchObject({ volume: 40, muted: false });
+    core.cancelPairing();
+    expect(core._stateManager.outputHeld).toBe(false);
+  });
+
   it("setVolume clamps in state manager and sends a client/state update", () => {
     const send = spySend(core);
     activatePlayer(core, send);

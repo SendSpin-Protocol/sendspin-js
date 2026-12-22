@@ -946,6 +946,45 @@ describe("AudioScheduler volume", () => {
     const gain = (h.scheduler as any).gainNode;
     expect(gain.gain.value).toBe(1.0);
   });
+
+  it.each([
+    ["direct", false, Math.pow(0.5, 1.5)],
+    ["media-element", false, Math.pow(0.5, 1.5)],
+    ["direct", true, 1],
+  ] as const)(
+    "silences %s output while pairing holds it (hardware volume: %s)",
+    (outputMode, useHardwareVolume, resumed) => {
+      const h = setup({
+        outputMode,
+        useHardwareVolume,
+        ownsAudioElement: outputMode === "media-element",
+      });
+      const gain = (h.scheduler as any).gainNode;
+      h.state.outputHeld = true;
+      h.scheduler.updateVolume();
+      expect(gain.gain.value).toBe(0);
+
+      // A volume change or unmute meanwhile only applies after the hold.
+      h.state.muted = true;
+      h.state.muted = false;
+      h.state.volume = 50;
+      h.scheduler.updateVolume();
+      expect(gain.gain.value).toBe(0);
+
+      const ramp = vi.spyOn(gain.gain, "setTargetAtTime");
+      h.state.outputHeld = false;
+      h.scheduler.updateVolume();
+      expect(gain.gain.value).toBeCloseTo(resumed, 6);
+      expect(ramp).toHaveBeenCalledOnce();
+    },
+  );
+
+  it("starts silent when its AudioContext is created during the hold", () => {
+    const { scheduler, state } = createScheduler();
+    state.outputHeld = true;
+    scheduler.initAudioContext();
+    expect((scheduler as any).gainNode.gain.value).toBe(0);
+  });
 });
 
 describe("AudioScheduler syncDelay clamping", () => {

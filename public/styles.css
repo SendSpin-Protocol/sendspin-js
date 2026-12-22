@@ -242,6 +242,14 @@ body.connected #connected-bar {
   display: block;
 }
 
+/* Server content stays hidden while a pairing window is open */
+body.output-held #now-playing-section,
+body.output-held #server-controls-section,
+body.output-held #controls-section,
+body.output-held #status-section {
+  display: none;
+}
+
 /* Connection section: show when disconnected, hide when connected */
 #connection-section {
   max-width: 400px;

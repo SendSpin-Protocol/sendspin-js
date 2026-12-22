@@ -691,13 +691,13 @@ export class AudioScheduler {
 
   updateVolume(): void {
     if (!this.gainNode) return;
-    if (this.useHardwareVolume) {
-      this.gainNode.gain.value = 1.0;
-      return;
+    let target = 1;
+    if (!this.useHardwareVolume) {
+      target = this.stateManager.muted
+        ? 0
+        : perceptualGain(this.stateManager.volume);
     }
-    const target = this.stateManager.muted
-      ? 0
-      : perceptualGain(this.stateManager.volume);
+    if (this.stateManager.outputHeld) target = 0;
     if (this.audioContext) {
       this.gainNode.gain.setTargetAtTime(
         target,

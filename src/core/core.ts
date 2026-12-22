@@ -180,6 +180,11 @@ export class SendspinCore implements StreamHandler {
         if (e === "finalized") this.protocolHandler.sendStateUpdate();
         this.config.onPairing?.(e, d);
       },
+      onOutputHold: (held) => {
+        this.stateManager.outputHeld = held;
+        this._onVolumeUpdate?.();
+        this.config.onOutputHold?.(held);
+      },
     });
 
     const helloContext = {

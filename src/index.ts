@@ -97,6 +97,7 @@ export class SendspinPlayer {
       onStateChange: config.onStateChange,
       onPairing: config.onPairing,
       onPairingCode: config.onPairingCode,
+      onOutputHold: config.onOutputHold,
       pairingCodeOutChannels: config.pairingCodeOutChannels,
       pairingCodeFormats: config.pairingCodeFormats,
       staticPairingCode: config.staticPairingCode,
