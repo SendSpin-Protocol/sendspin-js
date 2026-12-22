@@ -253,6 +253,14 @@ describe("PairingManager (pairing_psk)", () => {
     expect(details.at(-1)).toBe(detail);
   });
 
+  it("reports an abort whose reason is nested too deep to serialize", () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const { details, mgr } = setup();
+    mgr.onActivate(["pairing"], { method: "pairing_psk" });
+    mgr.onAbort(JSON.parse("[".repeat(20000) + "]".repeat(20000)));
+    expect(details.at(-1)).toBe("unknown");
+  });
+
   it("ignores an inbound pair/abort when no attempt is in progress", () => {
     const { close, events, mgr } = setup();
     mgr.onAbort("pairing_code_mismatch");

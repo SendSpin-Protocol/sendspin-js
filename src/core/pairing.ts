@@ -445,8 +445,11 @@ export class PairingManager {
     if (this.phase === "idle" && !this.pendingPsk) return;
     this.clearAttempt();
     if (isAbortReason(reason)) return this.deps.onEvent?.("aborted", reason);
+    // Serializing a deeply nested value can throw, so only log text.
+    const shown =
+      typeof reason === "string" ? JSON.stringify(reason) : typeof reason;
     console.warn(
-      `Sendspin: server aborted pairing with the undefined reason ${JSON.stringify(reason)}, so the server is non-compliant.`,
+      `Sendspin: server aborted pairing with the undefined reason ${shown}, so the server is non-compliant.`,
     );
     this.deps.onEvent?.("aborted", "unknown");
   }
