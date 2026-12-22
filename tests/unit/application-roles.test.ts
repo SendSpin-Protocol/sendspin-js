@@ -693,6 +693,27 @@ describe("custom versions of spec roles the SDK does not implement", () => {
     expect(t.sendBinary).toHaveBeenCalledOnce();
   });
 
+  it("blocks source audio sent from another role's onStreamEnd when 'playback' is dropped", () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const source = makeRole(SOURCE, { binaryMessageIds: [12] });
+    const player = makeRole(PLAYER_EXPERIMENTAL, {
+      binaryMessageIds: [4],
+      onStreamEnd: vi.fn(() =>
+        source.session!.sendBinaryMessage(12, Uint8Array.of(1)),
+      ),
+    });
+    const t = track(setup([player, source]));
+    t.activate([PLAYER_EXPERIMENTAL, SOURCE]);
+    t.route("stream/start", { server_transmitted: 0, player: PCM_STREAM });
+    source.session!.startClientStream({ codec: "pcm" });
+
+    t.activate([PLAYER_EXPERIMENTAL, SOURCE], []);
+
+    expect(player.onStreamEnd).toHaveBeenCalledOnce();
+    expect(t.sendBinary).not.toHaveBeenCalled();
+    expect(t.sent("client-stream/end")).toHaveLength(1);
+  });
+
   it("tells a source with a pending start that 'playback' was dropped", () => {
     const role = makeRole(SOURCE, { binaryMessageIds: [12] });
     const t = track(setup([role]));

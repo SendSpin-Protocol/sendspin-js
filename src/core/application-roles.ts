@@ -323,7 +323,7 @@ export class ApplicationRoles {
         }
         // The server closes the connection on source audio outside a stream.
         if (isSource && !activation.clientStreamOpen) return;
-        if (isActive()) deps.sendBinary(id, data, role.id);
+        if (mayStream()) deps.sendBinary(id, data, role.id);
       },
       startClientStream(config) {
         if (!mayStream()) return;
