@@ -551,6 +551,8 @@ function onStateChange(state) {
     updateGroupInfo(state.groupState);
   }
 
+  updatePlayerVolume(state.volume, state.muted);
+
   // Update group volume from controller state
   controllerState = state.serverState?.controller ?? null;
   if (controllerState) {
@@ -664,7 +666,11 @@ function loadSettings() {
 
   const savedMinBuffer = localStorage.getItem(STORAGE_KEYS.MIN_BUFFER);
   if (savedMinBuffer !== null) {
-    minBufferInput.value = sanitizeBufferMs(parseInt(savedMinBuffer, 10), 250);
+    minBufferInput.value = sanitizeBufferMs(
+      parseInt(savedMinBuffer, 10),
+      250,
+      5000,
+    );
   }
 
   const savedStaticPin = localStorage.getItem(STORAGE_KEYS.STATIC_PIN);
@@ -733,11 +739,11 @@ function sanitizeSyncDelay(delay) {
   return Math.max(0, Math.min(5000, Math.round(delay)));
 }
 
-function sanitizeBufferMs(value, fallback) {
+function sanitizeBufferMs(value, fallback, max = 10000) {
   if (!Number.isFinite(value)) {
     return fallback;
   }
-  return Math.max(0, Math.min(10000, Math.round(value)));
+  return Math.max(0, Math.min(max, Math.round(value)));
 }
 
 /**
@@ -826,6 +832,7 @@ async function connect() {
     const minBufferMs = sanitizeBufferMs(
       parseInt(minBufferInput.value, 10),
       250,
+      5000,
     );
 
     const config = {
@@ -891,10 +898,7 @@ async function connect() {
     // Start status update interval
     statusUpdateInterval = setInterval(updateStatusDisplay, 500);
 
-    // Sync volume UI with player
-    volumeSlider.value = player.volume;
-    volumeValue.textContent = `${player.volume}%`;
-    updateMuteIcon(player.muted);
+    updatePlayerVolume(player.volume, player.muted);
     correctionModeSelect.value = savedCorrectionMode;
     populatePreferredFormats();
   } catch (error) {
@@ -967,6 +971,12 @@ function updateVolume() {
   player.setVolume(volume);
 }
 
+function updatePlayerVolume(volume, muted) {
+  volumeSlider.value = volume;
+  volumeValue.textContent = `${volume}%`;
+  updateMuteIcon(muted);
+}
+
 /**
  * Update mute icon based on state
  */
@@ -1017,7 +1027,11 @@ function applyRequiredLeadTime() {
  * Apply min buffer
  */
 function applyMinBuffer() {
-  const minBuffer = sanitizeBufferMs(parseInt(minBufferInput.value, 10), 250);
+  const minBuffer = sanitizeBufferMs(
+    parseInt(minBufferInput.value, 10),
+    250,
+    5000,
+  );
   minBufferInput.value = minBuffer;
   localStorage.setItem(STORAGE_KEYS.MIN_BUFFER, minBuffer.toString());
   player?.setMinBufferMs(minBuffer);

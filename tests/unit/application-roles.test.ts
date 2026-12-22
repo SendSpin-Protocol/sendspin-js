@@ -14,6 +14,13 @@ import type {
 
 const DISPLAY_V1 = "_example_display@v1";
 const DISPLAY_V2 = "_example_display@v2";
+const PLAYER_EXPERIMENTAL = "player@_experimental";
+const PCM_STREAM = {
+  codec: "pcm",
+  sample_rate: 48000,
+  channels: 2,
+  bit_depth: 16,
+};
 
 function makeRole(
   id: string,
@@ -47,11 +54,8 @@ function setup(roles: ApplicationRole[]) {
   internals.transport.sendBinary = sendBinary;
   const route = (type: string, payload: object) =>
     internals.routeControl({ type, payload }, 0);
-  const activate = (activeRoles: string[]) =>
-    route("server/activate", {
-      activities: ["playback"],
-      active_roles: activeRoles,
-    });
+  const activate = (activeRoles: string[], activities = ["playback"]) =>
+    route("server/activate", { activities, active_roles: activeRoles });
   const deliverBinary = (bytes: number[], receivedAtUs = 0) =>
     internals.transport.cb.onBinaryMessage(
       Uint8Array.from(bytes),
@@ -80,12 +84,18 @@ function track<T extends { core: SendspinCore }>(t: T): T {
 afterEach(() => {
   current?.disconnect();
   current = null;
+  vi.restoreAllMocks();
 });
 
 describe("application role registration", () => {
   it.each([
     ["a name without a leading underscore", [{ id: "example@v1" }]],
     ["a name without a version", [{ id: "_example" }]],
+    ["a built-in role with a reserved version", [{ id: "player@v2" }]],
+    [
+      "a player binary ID in another role family",
+      [{ id: DISPLAY_V1, binaryMessageIds: [4] }],
+    ],
     ["the same role twice", [{ id: DISPLAY_V1 }, { id: DISPLAY_V1 }]],
     [
       "a binary ID outside 192-255",
@@ -102,6 +112,26 @@ describe("application role registration", () => {
     expect(
       () => new SendspinCore({ url: "ws://h", applicationRoles: roles }),
     ).toThrow();
+  });
+
+  it.each([
+    ["a space", "_example display@v1"],
+    ["a quote", '_example"display@v1'], // eslint-disable-line quotes
+    ["a backslash", "_example\\display@v1"],
+    ["a non-ASCII character", "_example_\u00e9cran@v1"],
+    ["a control character", "_example\u007fdisplay@v1"],
+    ["more than 64 bytes", `_${"a".repeat(61)}@v1`],
+  ])("rejects a role id with %s", (_, id) => {
+    expect(
+      () => new SendspinCore({ url: "ws://h", applicationRoles: [{ id }] }),
+    ).toThrow(/at most 64 bytes of ASCII 0x21-0x7e/);
+  });
+
+  it("accepts a role id of 64 bytes", () => {
+    const id = `_${"a".repeat(60)}@v1`;
+    expect(
+      () => new SendspinCore({ url: "ws://h", applicationRoles: [{ id }] }),
+    ).not.toThrow();
   });
 
   it("advertises roles after the built-in ones with their support objects", () => {
@@ -123,6 +153,30 @@ describe("application role registration", () => {
     ]);
     expect(hello[`${DISPLAY_V2}_support`]).toEqual({ width: 64 });
     expect(`${DISPLAY_V1}_support` in hello).toBe(false);
+  });
+
+  it("advertises a custom version of a built-in role ahead of the built-in one", () => {
+    const { route, sent } = track(
+      setup([
+        makeRole(DISPLAY_V1),
+        makeRole(PLAYER_EXPERIMENTAL, {
+          support: { codecs: ["x"] },
+          binaryMessageIds: [4],
+        }),
+      ]),
+    );
+    route("server/hello", { name: "Server" });
+
+    const hello = sent("client/hello")[0][0].payload;
+    expect(hello.supported_roles).toEqual([
+      PLAYER_EXPERIMENTAL,
+      "player@v1",
+      "controller@v1",
+      "metadata@v1",
+      DISPLAY_V1,
+    ]);
+    expect(hello[`${PLAYER_EXPERIMENTAL}_support`]).toEqual({ codecs: ["x"] });
+    expect("player@v1_support" in hello).toBe(true);
   });
 });
 
@@ -240,6 +294,19 @@ describe("application role activation", () => {
     expect(t.sent("client/time")).toHaveLength(0);
   });
 
+  it("still deactivates the other removed roles when one disconnects from onDeactivate", () => {
+    const first = makeRole(DISPLAY_V1, {
+      onDeactivate: () => t.core.disconnect(),
+    });
+    const second = makeRole("_example_light@v1", { binaryMessageIds: [] });
+    const t = track(setup([first, second]));
+    t.activate([DISPLAY_V1, "_example_light@v1"]);
+
+    t.activate([]);
+
+    expect(second.onDeactivate).toHaveBeenCalledTimes(1);
+  });
+
   it("skips the new version when the old one disconnects from onDeactivate", () => {
     const v1 = makeRole(DISPLAY_V1, {
       onDeactivate: () => t.core.disconnect(),
@@ -342,10 +409,10 @@ describe("application role messages", () => {
     const light = makeRole("_example_light@v1", { binaryMessageIds: [201] });
     const t = track(setup([display, light]));
     const playerBinary = vi.spyOn(t.core, "handleBinaryMessage");
-    t.activate([DISPLAY_V1, "_example_light@v1"]);
+    t.activate([DISPLAY_V1, "_example_light@v1", "player@v1"]);
 
     t.deliverBinary([200, 7, 8], 1234);
-    t.deliverBinary([4, 0, 0]);
+    t.deliverBinary([4, ...new Array(12).fill(0)]);
     t.activate(["_example_light@v1"]);
     t.deliverBinary([200, 9]);
 
@@ -356,6 +423,43 @@ describe("application role messages", () => {
     );
     expect(light.onBinaryMessage).not.toHaveBeenCalled();
     expect(playerBinary).toHaveBeenCalledTimes(1);
+  });
+
+  it("hands player messages to a custom player version that replaces player@v1", () => {
+    const role = makeRole(PLAYER_EXPERIMENTAL, { binaryMessageIds: [4] });
+    const t = track(setup([role]));
+    const playerBinary = vi.spyOn(t.core, "handleBinaryMessage");
+    const stateManager = t.internals.stateManager;
+    t.activate(["player@v1"]);
+    t.route("stream/start", { server_transmitted: 0, player: PCM_STREAM });
+
+    t.activate([PLAYER_EXPERIMENTAL]);
+    expect(stateManager.currentStreamFormat).toBeNull();
+
+    t.route("stream/start", { server_transmitted: 10, player: PCM_STREAM });
+    const chunk = [4, ...new Array(12).fill(1)];
+    t.deliverBinary(chunk, 1234);
+    t.route("stream/clear", { server_transmitted: 20 });
+    t.route("server/command", { player: { command: "volume", volume: 5 } });
+
+    expect(role.onStreamStart).toHaveBeenCalledExactlyOnceWith(
+      PCM_STREAM,
+      false,
+      10,
+    );
+    expect(role.onBinaryMessage).toHaveBeenCalledExactlyOnceWith(
+      4,
+      Uint8Array.from(chunk.slice(1)),
+      1234,
+    );
+    expect(role.onStreamClear).toHaveBeenCalledExactlyOnceWith(20, undefined);
+    expect(role.onServerCommand).toHaveBeenCalledExactlyOnceWith({
+      command: "volume",
+      volume: 5,
+    });
+    expect(stateManager.currentStreamFormat).toBeNull();
+    expect(stateManager.volume).not.toBe(5);
+    expect(playerBinary).not.toHaveBeenCalled();
   });
 
   it("sends commands and binary messages under the role", () => {
@@ -381,6 +485,97 @@ describe("application role messages", () => {
     expect(() =>
       role.session!.sendBinaryMessage(201, Uint8Array.of(1)),
     ).toThrow();
+  });
+});
+
+describe("connection without the playback activity", () => {
+  const chunk = [4, ...new Array(12).fill(1)];
+
+  it.each([[[]], [["pairing"]]])(
+    "ignores player stream/start and audio with activities %j",
+    (activities: string[]) => {
+      const t = track(setup([]));
+      const playerBinary = vi.spyOn(t.core, "handleBinaryMessage");
+      t.route("server/activate", {
+        activities,
+        active_roles: ["player@v1"],
+        ...(activities.length > 0 && { pairing: { method: "pairing_psk" } }),
+      });
+
+      t.route("stream/start", { server_transmitted: 0, player: PCM_STREAM });
+      t.deliverBinary(chunk);
+
+      expect(t.internals.stateManager.currentStreamFormat).toBeNull();
+      expect(playerBinary).not.toHaveBeenCalled();
+    },
+  );
+
+  it("does the same for a custom player version", () => {
+    const role = makeRole(PLAYER_EXPERIMENTAL, { binaryMessageIds: [4] });
+    const t = track(setup([role]));
+    t.activate([PLAYER_EXPERIMENTAL], []);
+
+    t.route("stream/start", { server_transmitted: 0, player: PCM_STREAM });
+    t.deliverBinary(chunk);
+
+    expect(role.onStreamStart).not.toHaveBeenCalled();
+    expect(role.onBinaryMessage).not.toHaveBeenCalled();
+  });
+
+  it("keeps the connection open on an invalid player object", () => {
+    const t = track(setup([]));
+    const close = vi.spyOn(t.internals.transport, "close");
+    t.activate(["player@v1"], []);
+
+    t.route("stream/start", {
+      server_transmitted: 0,
+      player: { codec: 7, sample_rate: -1, channels: "two" },
+    });
+
+    expect(close).not.toHaveBeenCalled();
+  });
+
+  it("keeps playback after a refused activation", () => {
+    const t = track(setup([]));
+    t.activate(["player@v1"]);
+
+    t.internals.transport.cb.onActivateRefused(["player@v1"]);
+    t.route("stream/start", { server_transmitted: 0, player: PCM_STREAM });
+
+    expect(t.internals.stateManager.currentStreamFormat).toEqual(PCM_STREAM);
+  });
+
+  it("ends the player stream after removing the roles the same activation removes", () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const display = makeRole(DISPLAY_V1);
+    const player = makeRole(PLAYER_EXPERIMENTAL, {
+      binaryMessageIds: [4],
+      onStreamEnd: vi.fn(() => display.session!.sendCommand({ x: 1 })),
+    });
+    const t = track(setup([player, display]));
+    t.activate([PLAYER_EXPERIMENTAL, DISPLAY_V1]);
+    t.route("stream/start", { server_transmitted: 0, player: PCM_STREAM });
+
+    t.activate([PLAYER_EXPERIMENTAL], []);
+
+    expect(player.onStreamEnd).toHaveBeenCalledOnce();
+    expect(t.sent("client/command")).toEqual([]);
+  });
+
+  it("ends the player stream when playback is dropped, so the next one starts fresh", () => {
+    const role = makeRole(PLAYER_EXPERIMENTAL, { binaryMessageIds: [4] });
+    const t = track(setup([role]));
+    t.activate([PLAYER_EXPERIMENTAL]);
+    t.route("stream/start", { server_transmitted: 0, player: PCM_STREAM });
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+
+    t.activate([PLAYER_EXPERIMENTAL], []);
+    expect(role.onStreamEnd).toHaveBeenCalledOnce();
+
+    t.activate([PLAYER_EXPERIMENTAL]);
+    t.route("stream/start", { server_transmitted: 10, player: PCM_STREAM });
+    expect(role.onStreamStart).toHaveBeenLastCalledWith(PCM_STREAM, false, 10);
+    expect(role.onDeactivate).not.toHaveBeenCalled();
   });
 });
 
