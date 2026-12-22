@@ -5,11 +5,14 @@ class FakeAudioContext {
   state: "running" | "suspended" | "closed" = "running";
   currentTime = 0;
   destination = {};
-  gainTargets: number[] = [];
+  gain = {
+    value: 1,
+    setTargetAtTime(target: number) {
+      this.value = target;
+    },
+  };
   createGain() {
-    const setTargetAtTime = (target: number) =>
-      void this.gainTargets.push(target);
-    return { gain: { value: 1, setTargetAtTime }, connect() {} };
+    return { gain: this.gain, connect() {} };
   }
   suspend() {
     this.state = "suspended";
@@ -80,7 +83,7 @@ describe("SendspinPlayer audio lifecycle", () => {
       onStateChange,
     });
     await player.unlock();
-    const target = () => contexts[0].gainTargets.at(-1);
+    const target = () => contexts[0].gain.value;
     expect(target()).toBe(1);
 
     player.openPairingWindow();

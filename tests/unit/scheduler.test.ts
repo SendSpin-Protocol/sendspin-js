@@ -982,7 +982,14 @@ describe("AudioScheduler volume", () => {
   it("starts silent when its AudioContext is created during the hold", () => {
     const { scheduler, state } = createScheduler();
     state.outputHeld = true;
+    const connect = vi
+      .spyOn(FakeGainNode.prototype, "connect")
+      .mockImplementation(function (this: FakeGainNode) {
+        // A ramp from full volume would let the first audio through.
+        expect(this.gain.value).toBe(0);
+      });
     scheduler.initAudioContext();
+    expect(connect).toHaveBeenCalledOnce();
     expect((scheduler as any).gainNode.gain.value).toBe(0);
   });
 });

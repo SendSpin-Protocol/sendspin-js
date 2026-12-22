@@ -611,6 +611,7 @@ export class AudioScheduler {
       this.stateManager.currentStreamFormat?.sample_rate || 48000;
     this.audioContext = new AudioContext({ sampleRate: streamSampleRate });
     this.gainNode = this.audioContext.createGain();
+    this.gainNode.gain.value = this.targetGain();
     const audioElement = this.audioElement;
     if (this.outputMode === "direct") {
       this.gainNode.connect(this.audioContext.destination);
@@ -637,7 +638,6 @@ export class AudioScheduler {
         });
       }
     }
-    this.updateVolume();
     if (this.usesRecorrectionMonitor) this.recorrectionMonitor.start();
   }
 
@@ -689,15 +689,17 @@ export class AudioScheduler {
     return { requeuedCount: requeued, cutCount, keptTailEndTimeSec };
   }
 
+  private targetGain(): number {
+    if (this.stateManager.outputHeld) return 0;
+    if (this.useHardwareVolume) return 1;
+    return this.stateManager.muted
+      ? 0
+      : perceptualGain(this.stateManager.volume);
+  }
+
   updateVolume(): void {
     if (!this.gainNode) return;
-    let target = 1;
-    if (!this.useHardwareVolume) {
-      target = this.stateManager.muted
-        ? 0
-        : perceptualGain(this.stateManager.volume);
-    }
-    if (this.stateManager.outputHeld) target = 0;
+    const target = this.targetGain();
     if (this.audioContext) {
       this.gainNode.gain.setTargetAtTime(
         target,
