@@ -389,7 +389,8 @@ hello would exceed either.
 
 `getState` is read for every `client/state`, so keep it synchronous and cheap.
 `onDeactivate` runs when the server removes the role or the connection closes:
-stop all output, clear buffers and drop the role's server state there.
+stop all output and capture, clear buffers and drop the role's server state
+there.
 
 The session converts timestamps between the server clock and the local clock,
 in microseconds of `performance.now()` (`computeClientTime`,
@@ -399,18 +400,35 @@ A role can also stream to the server with `startClientStream` and
 `endClientStream`. When the server removes a role whose stream to the server
 is open, the SDK ends that stream for it.
 
-An app can also add its own version of a built-in role (`player`,
-`controller` or `metadata`), such as `player@_experimental`. Its version
-starts with `_`, its support object goes under `player@_experimental_support`,
-and a custom player version may also use the player's binary message IDs
-(4-7). The SDK advertises it ahead of the built-in version, so a server that
+An app can also add its own version of any role the spec defines, such as
+`visualizer@_experimental`. Its version starts with `_`, and its support object
+goes under `visualizer@_experimental_support`. Besides 192-255, it may use the
+binary message IDs of its role:
+
+| Role                              | Binary message IDs |
+| --------------------------------- | ------------------ |
+| `player`                          | 4-7                |
+| `artwork`                         | 8-11               |
+| `source`                          | 12-15              |
+| `visualizer`                      | 16-20              |
+| `controller`, `metadata`, `color` | none               |
+
+The SDK implements `player`, `controller` and `metadata` itself. It advertises
+a custom version of these ahead of the built-in one, so a server that
 implements it activates it instead. While it is active, it receives that
 role's messages and the built-in version stays inactive, so the SDK's own
 handling of that role (such as `serverState.metadata` for `metadata`) stops.
-Like the built-in player, a custom player version receives no `stream/start`
-objects or audio while `'playback'` is not among the connection's
-activities, and its `onStreamEnd` is called if the server drops `'playback'`
-while its stream is active.
+
+Some roles depend on the connection's `'playback'` activity:
+
+- A custom `player` or `visualizer` version receives no `stream/start` objects
+  or binary messages without it. If the server drops it while the role's stream
+  is active, the SDK calls `onStreamEnd`.
+- A custom `source` version receives no `'start'` command and can't stream to
+  the server without it. When the server drops it, the SDK ends an open stream
+  to the server and calls `onStreamEnd`, or only `onDeactivate` if the server
+  also removes the role. Stop capturing in both. The app must wait for a new
+  `'start'` each time before it opens a stream, as the SDK doesn't check this.
 
 ## Local development
 

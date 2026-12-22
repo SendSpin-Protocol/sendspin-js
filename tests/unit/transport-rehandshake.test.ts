@@ -331,6 +331,37 @@ describe("transport re-handshake", () => {
     expect(sent).toEqual([end, start]);
   });
 
+  it.each([
+    ["drops held source audio when the activation drops 'playback'", [], 3],
+    ["replays held source audio while 'playback' stays", ["playback"], 5],
+  ])("%s", (_, activities, count) => {
+    const { h, newServerSession } = setupRehandshake();
+    const before = fakeWsSend(h).binary.length;
+    const roles = ["source@_x", "_example_mic@v1"];
+    h.transport.sendControl(
+      { type: "client-stream/start", payload: { source: {} } },
+      roles[0],
+    );
+    h.transport.sendBinary(12, Uint8Array.of(1), roles[0]);
+    h.transport.sendControl({ type: "client/command", payload: {} }, roles[0]);
+    h.transport.sendControl(
+      { type: "client-stream/end", payload: { roles: ["source"] } },
+      roles[0],
+    );
+    h.transport.sendBinary(200, Uint8Array.of(1), roles[1]);
+
+    deliverActivate(h, newServerSession, activities, roles);
+
+    const sent = fakeWsSend(h)
+      .binary.slice(before)
+      .map((frame) => newServerSession.decrypt(frame));
+    expect(sent).toHaveLength(count);
+    const text = sent.map((bytes) => new TextDecoder().decode(bytes));
+    expect(text.at(-3)).toContain("client/command");
+    expect(text.at(-2)).toContain("client-stream/end");
+    expect(sent.at(-1)![0]).toBe(200);
+  });
+
   it("ends the hold and hands a refused pairing activation to onActivateRefused", () => {
     const { h, newServerSession } = setupRehandshake(undefined, true);
     h.cb.onActivateRefused.mockImplementation(() =>
@@ -387,6 +418,44 @@ describe("transport re-handshake", () => {
       }),
       expect.any(Number),
     );
+  });
+
+  it("sends held source audio before a client-stream/end from an activation callback", () => {
+    const { h, newServerSession } = setupRehandshake();
+    const before = fakeWsSend(h).binary.length;
+    h.transport.sendBinary(12, Uint8Array.of(1), "source@_x");
+    h.cb.onControlMessage.mockImplementation(() =>
+      h.transport.sendControl(
+        { type: "client-stream/end", payload: { roles: ["source"] } },
+        "source@_x",
+      ),
+    );
+
+    deliverActivate(h, newServerSession, ["playback"], ["source@_x"]);
+
+    const types = fakeWsSend(h)
+      .binary.slice(before)
+      .map((frame) => newServerSession.decrypt(frame)[0]);
+    expect(types).toEqual([12, 0]);
+  });
+
+  it("replays held source audio across a refused pairing activation", () => {
+    const { h, newServerSession } = setupRehandshake(
+      (h, session) => deliverActivate(h, session, ["playback"], ["source@_x"]),
+      true,
+    );
+    const before = fakeWsSend(h).binary.length;
+    h.transport.sendBinary(12, Uint8Array.of(1), "source@_x");
+
+    deliverActivate(
+      h,
+      newServerSession,
+      ["pairing"],
+      ["source@_x"],
+      "static_pairing_code",
+    );
+
+    expect(fakeWsSend(h).binary.length).toBe(before + 1);
   });
 
   it("drops the roles and queued commands the new PSK no longer allows on a refused activation", () => {

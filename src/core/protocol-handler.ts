@@ -312,8 +312,8 @@ export class ProtocolHandler {
   }
 
   // Handle server/activate: start the initial client/state (held for a player
-  // until the clock syncs), time-sync, and periodic state updates. A repeat
-  // activate only applies role changes.
+  // or source until the clock syncs), time-sync, and periodic state updates. A
+  // repeat activate only applies role changes.
   private handleServerActivate(message: ServerActivate): void {
     this.applyActivation(
       message.payload.active_roles,
@@ -588,7 +588,10 @@ export class ProtocolHandler {
   sendStateUpdate(skipHardwareRead = false): void {
     if (!this.activated) return;
     // The time sync manager sends the held state once the clock first syncs.
-    if (this.roles.isActive("player") && !this.timeFilter.is_synchronized)
+    if (
+      (this.roles.isActive("player") || this.roles.isActive("source")) &&
+      !this.timeFilter.is_synchronized
+    )
       return;
     this.skipHardwareRead = skipHardwareRead;
     const payload: ClientState["payload"] = {
