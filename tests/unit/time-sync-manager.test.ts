@@ -143,6 +143,7 @@ describe("TimeSyncManager", () => {
     mgr.startAndSchedule();
     const t1 = lastT1();
 
+    nowMs += 2000;
     vi.advanceTimersByTime(2000);
 
     // Burst is aborted: a late response for the in-flight probe is ignored
@@ -150,6 +151,12 @@ describe("TimeSyncManager", () => {
     respond(t1, t1 + 2000, t1 + 3000);
     expect(update).not.toHaveBeenCalled();
     expect(sentT1()).toHaveLength(1);
+
+    // The next burst still starts 9 s after the aborted one started.
+    vi.advanceTimersByTime(6999);
+    expect(sentT1()).toHaveLength(1);
+    vi.advanceTimersByTime(1);
+    expect(sentT1()).toHaveLength(2);
   });
 });
 
@@ -232,6 +239,34 @@ describe("TimeSyncManager extra", () => {
     runBurst();
     expect(update).toHaveBeenCalledTimes(2);
   });
+
+  it.each([
+    { replyMs: 1000, gapMs: 9000 },
+    { replyMs: 1200, gapMs: 9600 },
+    { replyMs: 1500, gapMs: 12000 },
+  ])(
+    "starts bursts $gapMs ms apart when replies take $replyMs ms",
+    ({ replyMs, gapMs }) => {
+      vi.setSystemTime(1000);
+      vi.mocked(performance.now).mockImplementation(() => Date.now());
+      const burstStarts: number[] = [];
+      send.mockImplementation((msg) => {
+        if (send.mock.calls.length % 8 === 1) burstStarts.push(Date.now());
+        const t1 = msg.payload.client_transmitted;
+        setTimeout(
+          () => respond(t1, t1 + 1000, t1 + 1000, Date.now() * 1000),
+          replyMs,
+        );
+      });
+
+      mgr.startAndSchedule();
+      vi.advanceTimersByTime(4 * gapMs);
+
+      const gaps = burstStarts.slice(1).map((t, i) => t - burstStarts[i]);
+      expect(gaps).toEqual([gapMs, gapMs, gapMs, gapMs]);
+      expect(update).toHaveBeenCalledTimes(4);
+    },
+  );
 
   it("sends client/time with only type and client_transmitted (spec shape)", () => {
     mgr.startAndSchedule();
