@@ -956,6 +956,22 @@ describe("AudioScheduler replacing audio without losing any", () => {
     expect(earlier.started!).toBeCloseTo(later.started! - 0.4, 6);
     expect(earlier.offset).toBe(0);
   });
+
+  it("plays an earlier chunk that waits during a cutover", () => {
+    const h = setup();
+    const base = nowUs();
+    h.scheduler.handleDecodedChunk(makeChunk(base + 250_000, 0));
+    h.scheduler.processAudioQueue();
+    h.scheduler.handleDecodedChunk(makeChunk(base + 100_000, 0));
+
+    h.scheduler.setSyncDelay(1);
+
+    expect(h.ctx.startedSources).toHaveLength(2);
+    const [kept, earlier] = h.ctx.startedSources;
+    expect(kept.stopped).toBeNull();
+    expect(earlier.started!).toBeCloseTo(kept.started! - 0.151, 6);
+    expect(earlier.offset).toBe(0);
+  });
 });
 
 describe("AudioScheduler cut requeue ordering", () => {

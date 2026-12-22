@@ -347,12 +347,14 @@ export class AudioScheduler {
     const { keptTailEndTimeSec } = this.cutScheduledSources(
       currentTime + RECORRECTION_CUTOVER_GUARD_SEC,
     );
-    // The kept audio can end before the guard does.
-    this.recorrectionMonitor.setMinScheduleTime(
-      keptTailEndTimeSec > currentTime
-        ? keptTailEndTimeSec
-        : currentTime + CUTOVER_MIN_LEAD_SEC,
-    );
+    if (keptTailEndTimeSec > currentTime) {
+      // New audio follows the kept audio, which can end before the guard does.
+      this.recorrectionMonitor.clearMinScheduleTime();
+    } else {
+      this.recorrectionMonitor.setMinScheduleTime(
+        currentTime + CUTOVER_MIN_LEAD_SEC,
+      );
+    }
     this.nextPlaybackTime = 0;
     this.nextScheduleTime = 0;
     this.lastScheduledServerTime = 0;
@@ -1196,14 +1198,8 @@ export class AudioScheduler {
       this.resetScheduledPlaybackState("cleared from timestamp");
       return;
     }
+    if (this.nextPlaybackTime === 0) return;
     const tail = kept.reduce((a, b) => (b.endTime > a.endTime ? b : a));
-    if (this.nextPlaybackTime === 0) {
-      // A cutover may still wait for the end of audio this just removed.
-      if (this.recorrectionMonitor.minScheduleTimeSec !== null) {
-        this.recorrectionMonitor.setMinScheduleTime(tail.endTime);
-      }
-      return;
-    }
     this.nextPlaybackTime -= this.nextScheduleTime - tail.endTime;
     this.nextScheduleTime = tail.endTime;
     this.lastScheduledServerTime =
