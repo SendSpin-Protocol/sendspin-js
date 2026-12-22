@@ -768,6 +768,26 @@ describe("SendspinCore set_output_delay offer", () => {
     expect(playerCommands(send)).toEqual(["volume", "mute"]);
     core._stateManager.clearAllIntervals();
   });
+
+  it("withdraws set_output_delay after another instance on the same storage pairs", () => {
+    vi.useFakeTimers();
+    const storage = makeStorage();
+    const core = new SendspinCore({ url: "ws://h", storage });
+    const other = new SendspinCore({ url: "ws://h", storage });
+    const send = spySend(core);
+    activatePlayer(core, send);
+
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    (other as any).pskStore.addLongTerm(
+      new Uint8Array(32).fill(9),
+      "new-server",
+    );
+    vi.advanceTimersByTime(5000);
+
+    expect(playerCommands(send)).toEqual(["volume", "mute"]);
+    core._stateManager.clearAllIntervals();
+    vi.useRealTimers();
+  });
 });
 
 describe("SendspinCore volume persistence", () => {
