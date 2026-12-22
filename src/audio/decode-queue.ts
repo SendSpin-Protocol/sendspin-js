@@ -26,7 +26,9 @@ export class DecodeQueue {
   ) {}
 
   push(data: ArrayBuffer, format: StreamFormat, generation: number): void {
-    const serverTimeUs = Number(new DataView(data, 1, 8).getBigInt64(0));
+    const timestampView = new DataView(data, 1, 8);
+    const serverTimeUs =
+      timestampView.getInt32(0) * 0x100000000 + timestampView.getUint32(4);
     this.chunks.push({ data, format, generation, serverTimeUs });
     void this.pump();
   }

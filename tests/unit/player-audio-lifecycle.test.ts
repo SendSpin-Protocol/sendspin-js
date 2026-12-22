@@ -86,12 +86,16 @@ describe("SendspinPlayer audio lifecycle", () => {
 
     afterEach(() => player.disconnect());
 
-    const pushChunkAhead = (aheadUs: number): number => {
-      const serverTimeUs = core.getCurrentServerTimeUs() + aheadUs;
+    const pushChunk = (serverTimeUs: number): void => {
       const chunk = new Uint8Array(17);
       chunk[0] = 4;
       new DataView(chunk.buffer).setBigInt64(1, BigInt(serverTimeUs));
       core.handleBinaryMessage(chunk.buffer);
+    };
+
+    const pushChunkAhead = (aheadUs: number): number => {
+      const serverTimeUs = core.getCurrentServerTimeUs() + aheadUs;
+      pushChunk(serverTimeUs);
       return serverTimeUs;
     };
 
@@ -104,6 +108,61 @@ describe("SendspinPlayer audio lifecycle", () => {
       pushChunkAhead(15_000_000);
 
       await vi.waitFor(() => expect(handleDecodedChunk).toHaveBeenCalled());
+    });
+
+    describe("pacing", () => {
+      let handleDecodedChunk: ReturnType<typeof vi.fn>;
+
+      beforeEach(() => {
+        handleDecodedChunk = vi
+          // eslint-disable-next-line @typescript-eslint/no-explicit-any
+          .spyOn((player as any).scheduler, "handleDecodedChunk")
+          .mockImplementation(() => {}) as never;
+      });
+
+      const settle = () => new Promise((resolve) => setTimeout(resolve, 20));
+
+      it("holds audio until the clock syncs, then decodes it", async () => {
+        const serverTimeUs = core.getCurrentServerTimeUs() + 1_000_000;
+        core._timeFilter.reset();
+        pushChunk(serverTimeUs);
+        await settle();
+        expect(handleDecodedChunk).not.toHaveBeenCalled();
+
+        core._timeFilter.update(0, 500, 1_000_000);
+        core.handleTimeSynchronized();
+
+        await vi.waitFor(() =>
+          expect(handleDecodedChunk).toHaveBeenCalledOnce(),
+        );
+      });
+
+      it("decodes earlier once the output delay grows", async () => {
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        const leadSec = (player as any).scheduler.getDecodeLeadSec();
+        pushChunkAhead((leadSec + 3) * 1_000_000);
+        await settle();
+        expect(handleDecodedChunk).not.toHaveBeenCalled();
+
+        player.setSyncDelay(5000);
+
+        await vi.waitFor(() =>
+          expect(handleDecodedChunk).toHaveBeenCalledOnce(),
+        );
+      });
+
+      it("disconnect drops audio that was not decoded yet", async () => {
+        const serverTimeUs = core.getCurrentServerTimeUs() + 1_000_000;
+        core._timeFilter.reset();
+        pushChunk(serverTimeUs);
+
+        player.disconnect();
+        core._timeFilter.update(0, 500, 1_000_000);
+        core.handleTimeSynchronized();
+        await settle();
+
+        expect(handleDecodedChunk).not.toHaveBeenCalled();
+      });
     });
 
     it("wakes the decode queue when a scheduled chunk finishes playing", () => {

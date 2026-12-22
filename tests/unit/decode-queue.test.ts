@@ -64,6 +64,27 @@ describe("DecodeQueue", () => {
     expect(decode).toHaveBeenCalledTimes(3);
   });
 
+  it("reads timestamps on both sides of 2^32 us and below zero", async () => {
+    const decode = vi.fn(async () => {});
+    const seen: number[] = [];
+    const queue = new DecodeQueue(
+      decode,
+      () => -10_000_000,
+      (_generation, serverTimeUs) => {
+        seen.push(serverTimeUs);
+        return false;
+      },
+      () => 5,
+    );
+    const timestamps = [-1, 0xffffffff, 0x100000000, 2 ** 40 + 0x80000001];
+
+    for (const timestamp of timestamps) {
+      queue.push(chunk(timestamp), FORMAT, 0);
+    }
+
+    expect(seen).toEqual(timestamps);
+  });
+
   it("skips chunks whose start has passed without decoding them", async () => {
     vi.useFakeTimers({ now: 10_000 });
     const decode = vi.fn(async () => {});
