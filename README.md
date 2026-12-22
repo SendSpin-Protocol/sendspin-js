@@ -426,9 +426,9 @@ Some roles depend on the connection's `'playback'` activity:
   is active, the SDK calls `onStreamEnd`.
 - A custom `source` version receives no `'start'` command and can't stream to
   the server without it. When the server drops it, the SDK ends an open stream
-  to the server and calls `onStreamEnd`. Stop capturing there. The app must wait for
-  a new `'start'` each time before it opens a stream, as the SDK doesn't check
-  this.
+  to the server and calls `onStreamEnd`, or only `onDeactivate` if the server
+  also removes the role. Stop capturing in both. The app must wait for a new
+  `'start'` each time before it opens a stream, as the SDK doesn't check this.
 
 ## Local development
 

@@ -479,21 +479,17 @@ export class SendspinTransport {
     // A refused activation leaves the activities as they were.
     const playbackDropped =
       result.ok && !msg.payload.activities.includes("playback");
-    const isActive = (queued: { role?: string }) =>
-      queued.role !== undefined && this.activeRoles.includes(queued.role);
-    const removedRoleEnds = this.outboundQueue.filter(
-      (queued) => queued.alwaysReplay && !isActive(queued),
-    );
     const replay = this.outboundQueue.filter(
-      (queued) =>
-        isActive(queued) && !(playbackDropped && queued.isSourceStream),
+      ({ role, alwaysReplay, isSourceStream }) =>
+        alwaysReplay ||
+        (role !== undefined &&
+          this.activeRoles.includes(role) &&
+          !(playbackDropped && isSourceStream)),
     );
     this.quiesced = false;
     this.outboundQueue = [];
-    // Sent before the activation, which may open a stream for a newer version of the role.
-    for (const queued of removedRoleEnds) {
-      this.encryptSend(queued.type, queued.body);
-    }
+    // Sent before the activation, whose callbacks may open or end streams.
+    for (const queued of replay) this.encryptSend(queued.type, queued.body);
     if (result.ok) {
       this.cb.onControlMessage(
         {
@@ -505,7 +501,6 @@ export class SendspinTransport {
     } else {
       this.cb.onActivateRefused(this.activeRoles);
     }
-    for (const queued of replay) this.encryptSend(queued.type, queued.body);
   }
 
   private handleUnpair(): void {

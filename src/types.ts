@@ -613,7 +613,8 @@ export interface ApplicationRole {
    * Called for stream/end, and for a player or visualizer version whose stream
    * is active when the server drops 'playback'. A source version gets it
    * whenever the server drops 'playback', after the SDK ended its stream to the
-   * server: stop capturing and forget a pending 'start' command.
+   * server: stop capturing and forget a pending 'start' command. A role the
+   * server removes at the same time gets only onDeactivate.
    */
   onStreamEnd?(): void;
   /** data excludes the message ID byte. receivedAtUs is on the local clock. */

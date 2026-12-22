@@ -420,6 +420,25 @@ describe("transport re-handshake", () => {
     );
   });
 
+  it("sends held source audio before a client-stream/end from an activation callback", () => {
+    const { h, newServerSession } = setupRehandshake();
+    const before = fakeWsSend(h).binary.length;
+    h.transport.sendBinary(12, Uint8Array.of(1), "source@_x");
+    h.cb.onControlMessage.mockImplementation(() =>
+      h.transport.sendControl(
+        { type: "client-stream/end", payload: { roles: ["source"] } },
+        "source@_x",
+      ),
+    );
+
+    deliverActivate(h, newServerSession, ["playback"], ["source@_x"]);
+
+    const types = fakeWsSend(h)
+      .binary.slice(before)
+      .map((frame) => newServerSession.decrypt(frame)[0]);
+    expect(types).toEqual([12, 0]);
+  });
+
   it("replays held source audio across a refused pairing activation", () => {
     const { h, newServerSession } = setupRehandshake(
       (h, session) => deliverActivate(h, session, ["playback"], ["source@_x"]),
