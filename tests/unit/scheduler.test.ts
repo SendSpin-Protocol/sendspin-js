@@ -451,6 +451,31 @@ describe("AudioScheduler late-chunk dropping", () => {
   });
 });
 
+describe("AudioScheduler canStillPlay", () => {
+  it("accepts a late chunk only while buffered audio is playing", () => {
+    const { scheduler, ctx } = setup();
+    const now = nowUs();
+    expect(scheduler.canStillPlay(now - 1_000, now)).toBe(false);
+    expect(scheduler.canStillPlay(now, now)).toBe(true);
+
+    scheduler.handleDecodedChunk(makeChunk(now + 500_000, 0));
+    scheduler.processAudioQueue();
+    expect(ctx.startedSources).toHaveLength(1);
+    expect(scheduler.canStillPlay(now - 1_000, now)).toBe(true);
+
+    ctx.currentTime += 60;
+    expect(scheduler.canStillPlay(now - 1_000, now)).toBe(false);
+  });
+
+  it("counts the output delay when nothing is playing", () => {
+    const { scheduler } = setup();
+    scheduler.setSyncDelay(2000);
+    const now = nowUs();
+    expect(scheduler.canStillPlay(now + 1_999_000, now)).toBe(false);
+    expect(scheduler.canStillPlay(now + 2_000_000, now)).toBe(true);
+  });
+});
+
 describe("AudioScheduler clock-not-synced gating", () => {
   it("reports each scheduled chunk that finishes playing", () => {
     const { scheduler, ctx } = setup();

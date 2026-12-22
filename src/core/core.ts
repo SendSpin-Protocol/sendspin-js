@@ -46,7 +46,7 @@ export class SendspinCore implements StreamHandler {
   private stateManager: StateManager;
   private timeFilter: SendspinTimeFilter;
   private decoder: SendspinDecoder;
-  /** Null until _setDecodeLead(), so audio is then decoded on arrival. */
+  /** Null until _setDecodePacing(), so audio is then decoded on arrival. */
   private decodeQueue: DecodeQueue | null = null;
 
   private config: SendspinCoreConfig;
@@ -689,9 +689,13 @@ export class SendspinCore implements StreamHandler {
 
   /**
    * @internal Keeps received audio encoded until this many seconds before its
-   * server timestamp, instead of decoding it on arrival.
+   * server timestamp, instead of decoding it on arrival. Chunks that can no
+   * longer play are skipped.
    */
-  _setDecodeLead(getLeadSec: () => number): void {
+  _setDecodePacing(
+    getLeadSec: () => number,
+    canStillPlay: (serverTimeUs: number, serverNowUs: number) => boolean,
+  ): void {
     this.decodeQueue = new DecodeQueue(
       (data, format, generation) =>
         this.decoder.handleBinaryMessage(data, format, generation),
@@ -700,6 +704,7 @@ export class SendspinCore implements StreamHandler {
       (generation, serverTimeUs) =>
         this.stateManager.isChunkLive(generation, serverTimeUs),
       getLeadSec,
+      canStillPlay,
     );
   }
 

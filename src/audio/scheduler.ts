@@ -275,6 +275,21 @@ export class AudioScheduler {
     );
   }
 
+  /**
+   * @internal Whether a chunk that is not decoded yet can still play. While
+   * buffered audio is playing the chunk follows it, even when that audio runs
+   * late. Otherwise its start, less the output delay, must still be ahead.
+   */
+  canStillPlay(serverTimeUs: number, serverNowUs: number): boolean {
+    if (
+      this.measureBufferedPlaybackRunwaySec() > 0 &&
+      this.nextPlaybackTime !== 0
+    ) {
+      return true;
+    }
+    return serverTimeUs - serverNowUs >= this.syncDelayMs * 1000;
+  }
+
   private getScheduledAheadSec(currentTimeSec: number): number {
     let farthest = this.nextScheduleTime;
     for (const entry of this.scheduledSources) {

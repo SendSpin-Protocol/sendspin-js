@@ -129,7 +129,11 @@ export class SendspinPlayer {
     });
 
     // Wire core events to scheduler
-    this.core._setDecodeLead(() => this.scheduler.getDecodeLeadSec());
+    this.core._setDecodePacing(
+      () => this.scheduler.getDecodeLeadSec(),
+      (serverTimeUs, serverNowUs) =>
+        this.scheduler.canStillPlay(serverTimeUs, serverNowUs),
+    );
     // Audio events still fire where background timers are held back.
     this.scheduler.onSourceEnded = () => this.core._wakeDecoder();
     this.core.onAudioData = (chunk) => {

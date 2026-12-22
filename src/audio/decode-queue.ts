@@ -1,5 +1,8 @@
 import type { StreamFormat } from "../types.js";
 
+/** How long to decode before giving the event loop a turn. */
+const DECODE_SLICE_MS = 10;
+
 interface EncodedChunk {
   data: ArrayBuffer;
   format: StreamFormat;
@@ -23,6 +26,10 @@ export class DecodeQueue {
     private serverNowUs: () => number | null,
     private isLive: (generation: number, serverTimeUs: number) => boolean,
     private leadSec: () => number,
+    private canStillPlay: (
+      serverTimeUs: number,
+      serverNowUs: number,
+    ) => boolean,
   ) {}
 
   push(data: ArrayBuffer, format: StreamFormat, generation: number): void {
@@ -55,15 +62,15 @@ export class DecodeQueue {
     if (this.pumping) return;
     this.pumping = true;
     this.cancelWake();
+    let sliceStartMs = performance.now();
     try {
       while (this.chunks.length > 0) {
         const head = this.chunks[0];
         const nowUs = this.serverNowUs();
         if (nowUs === null) return;
-        // A chunk whose start has passed can no longer play, so skip decoding it.
         if (
           !this.isLive(head.generation, head.serverTimeUs) ||
-          head.serverTimeUs < nowUs
+          !this.canStillPlay(head.serverTimeUs, nowUs)
         ) {
           this.chunks.shift();
           continue;
@@ -79,7 +86,11 @@ export class DecodeQueue {
         }
         this.chunks.shift();
         await this.decode(head.data, head.format, head.generation);
-        await this.yieldToEventLoop();
+        // One turn per chunk could be slower than playback on a busy page.
+        if (performance.now() - sliceStartMs >= DECODE_SLICE_MS) {
+          await this.yieldToEventLoop();
+          sliceStartMs = performance.now();
+        }
       }
     } finally {
       this.pumping = false;
