@@ -47,8 +47,8 @@ const CPACE_AD_B = utf8("client");
 const ATTEMPT_TIMEOUT_MS = 120_000;
 /** Lifetime of a pairing window, from the gesture. */
 const WINDOW_LIFETIME_MS = 300_000;
-/** Failed static pairing code attempts that exhaust a pairing window. */
-const STATIC_FAILURE_LIMIT = 5;
+/** Static pairing code attempts that exhaust a pairing window. */
+const STATIC_ATTEMPT_LIMIT = 5;
 /** Dynamic pairing code rounds that exhaust a pairing window. */
 const ROUND_LIMIT = 20;
 
@@ -75,15 +75,16 @@ const CODE_METHODS: readonly PairMethod[] = [
 interface PairingWindow {
   /** Wall clock time in ms, which goes on while the device sleeps. Timers may not. */
   expiresAt: number;
-  staticFailures: number;
-  /** Rounds whose code was shown, except one with a verified server_kc. */
+  /** Attempts that received server/pair-auth, whatever their outcome. */
+  staticAttempts: number;
+  /** Rounds that began, whatever their outcome. */
   dynamicRounds: number;
 }
 
 /** An exhausted window stays open but admits no further attempts. */
 function isExhausted(pairingWindow: PairingWindow): boolean {
   return (
-    pairingWindow.staticFailures >= STATIC_FAILURE_LIMIT ||
+    pairingWindow.staticAttempts >= STATIC_ATTEMPT_LIMIT ||
     pairingWindow.dynamicRounds >= ROUND_LIMIT
   );
 }
@@ -236,7 +237,7 @@ export class PairingManager {
     if (this.windowTimer) clearTimeout(this.windowTimer);
     this.openWindow = {
       expiresAt: Date.now() + WINDOW_LIFETIME_MS,
-      staticFailures: 0,
+      staticAttempts: 0,
       dynamicRounds: 0,
     };
     this.windowTimer = setTimeout(() => this.closeWindow(), WINDOW_LIFETIME_MS);
@@ -372,6 +373,10 @@ export class PairingManager {
   onPairAuth(payload: { pake_msg_1?: string }): void {
     if (this.phase === "idle") return this.strayMessage();
     if (this.phase !== "await-auth" || !this.cpace) return this.fail();
+    // Count the attempt before answering it, so a dropped one counts too.
+    if (this.method === "static_pairing_code") {
+      this.attemptWindow!.staticAttempts += 1;
+    }
     const peerShare = this.decode(payload.pake_msg_1, SHARE_SIZE);
     if (!peerShare) return this.fail();
     this.deps.sendControl({
@@ -400,14 +405,7 @@ export class PairingManager {
       ) {
         return this.retry();
       }
-      if (this.method === "static_pairing_code") {
-        this.attemptWindow!.staticFailures += 1;
-      }
       return this.abort("pairing_code_mismatch");
-    }
-    // This round did not fail, whether or not the attempt finalizes.
-    if (this.method === "dynamic_pairing_code") {
-      this.attemptWindow!.dynamicRounds -= 1;
     }
     const confirm: { client_kc: string; wrapped_nonce_B?: string } = {
       client_kc: base64urlEncode(this.cpace.tag()),

@@ -292,10 +292,11 @@ deliberate action on the device, never on page load or from `onPairing`, since
 the window is what keeps a server from starting code pairing by itself.
 
 A window lasts 5 minutes and also closes on a completed pairing with a code,
-`cancelPairing()` or `destroy()`. It survives a dropped connection. After 5
-wrong static codes or 20 dynamic rounds without a correct code it admits no
-more attempts, and pairing needs a new window. An attempt that is already
-running may outlast its window.
+`cancelPairing()` or `destroy()`. It survives a dropped connection. It admits
+no more attempts after 5 attempts with a static code or 20 rounds with a dynamic
+one, and pairing then needs a new window. An attempt counts once the server uses
+the static code, and a round once its code is shown, whatever the outcome. An
+attempt that is already running may outlast its window.
 
 With dynamic pairing codes, a server could present a false code as artwork, text
 or audio. So while a window is open, or an attempt it admitted is running, the
@@ -305,7 +306,7 @@ a server controls: artwork, titles, the group name, the stream format, lyrics,
 visualizers, output of application roles and the system's media controls. An app
 that plays the audio of a `SendspinCore` itself must silence that too. Playback
 then comes back in sync. The hold can last several minutes, also after too many
-wrong codes, so offer a button that calls `cancelPairing()`.
+attempts, so offer a button that calls `cancelPairing()`.
 
 ```typescript
 console.log('Client ID:', player.clientId);              // 43-char base64url pubkey
