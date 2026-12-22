@@ -6,6 +6,7 @@ import type {
   SendspinStorage,
   PlayerState,
   StreamFormat,
+  SupportedFormat,
   GoodbyeReason,
   ControllerCommand,
   ControllerCommands,
@@ -297,11 +298,20 @@ export class SendspinPlayer {
   /**
    * Update the reported minimum ongoing buffer duration at runtime (ms).
    * Reported to the server via client/state. Debounce calls to avoid reacting
-   * to transient fluctuations. Throws RangeError if not a non-negative finite
-   * number.
+   * to transient fluctuations. Throws RangeError if not a finite number in
+   * 0-5000.
    */
   setMinBufferMs(minBufferMs: number): void {
     this.core.setMinBufferMs(minBufferMs);
+  }
+
+  /**
+   * Report the format the player prefers via client/state, or null to leave
+   * the choice to the supportedFormats order. Throws RangeError unless the
+   * format is one of supportedFormats.
+   */
+  setPreferredFormat(format: SupportedFormat | null): void {
+    this.core.setPreferredFormat(format);
   }
 
   /**
@@ -346,6 +356,15 @@ export class SendspinPlayer {
 
   get currentFormat(): StreamFormat | null {
     return this.core.currentFormat;
+  }
+
+  get preferredFormat(): SupportedFormat | null {
+    return this.core.preferredFormat;
+  }
+
+  /** The formats advertised to the server, in priority order. */
+  get supportedFormats(): SupportedFormat[] {
+    return this.core.supportedFormats;
   }
 
   get isConnected(): boolean {

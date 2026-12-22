@@ -57,6 +57,7 @@ const applyRequiredLeadTimeBtn = document.getElementById(
 );
 const minBufferInput = document.getElementById("min-buffer");
 const applyMinBufferBtn = document.getElementById("apply-min-buffer");
+const preferredFormatSelect = document.getElementById("preferred-format");
 const correctionModeSelect = document.getElementById("correction-mode");
 const resyncThresholdInput = document.getElementById("resync-threshold");
 const deadbandThresholdInput = document.getElementById("deadband-threshold");
@@ -473,7 +474,7 @@ function updateStatusDisplay() {
   // Format info
   const format = player.currentFormat;
   if (format) {
-    formatStatus.textContent = `${format.codec.toUpperCase()} ${format.sample_rate / 1000}kHz ${format.channels}ch`;
+    formatStatus.textContent = formatLabel(format);
   }
 
   // Sync info
@@ -549,6 +550,8 @@ function onStateChange(state) {
   if (state.groupState) {
     updateGroupInfo(state.groupState);
   }
+
+  updatePlayerVolume(state.volume, state.muted);
 
   // Update group volume from controller state
   controllerState = state.serverState?.controller ?? null;
@@ -663,7 +666,11 @@ function loadSettings() {
 
   const savedMinBuffer = localStorage.getItem(STORAGE_KEYS.MIN_BUFFER);
   if (savedMinBuffer !== null) {
-    minBufferInput.value = sanitizeBufferMs(parseInt(savedMinBuffer, 10), 250);
+    minBufferInput.value = sanitizeBufferMs(
+      parseInt(savedMinBuffer, 10),
+      250,
+      5000,
+    );
   }
 
   const savedStaticPin = localStorage.getItem(STORAGE_KEYS.STATIC_PIN);
@@ -732,11 +739,11 @@ function sanitizeSyncDelay(delay) {
   return Math.max(0, Math.min(5000, Math.round(delay)));
 }
 
-function sanitizeBufferMs(value, fallback) {
+function sanitizeBufferMs(value, fallback, max = 10000) {
   if (!Number.isFinite(value)) {
     return fallback;
   }
-  return Math.max(0, Math.min(10000, Math.round(value)));
+  return Math.max(0, Math.min(max, Math.round(value)));
 }
 
 /**
@@ -825,6 +832,7 @@ async function connect() {
     const minBufferMs = sanitizeBufferMs(
       parseInt(minBufferInput.value, 10),
       250,
+      5000,
     );
 
     const config = {
@@ -890,11 +898,9 @@ async function connect() {
     // Start status update interval
     statusUpdateInterval = setInterval(updateStatusDisplay, 500);
 
-    // Sync volume UI with player
-    volumeSlider.value = player.volume;
-    volumeValue.textContent = `${player.volume}%`;
-    updateMuteIcon(player.muted);
+    updatePlayerVolume(player.volume, player.muted);
     correctionModeSelect.value = savedCorrectionMode;
+    populatePreferredFormats();
   } catch (error) {
     console.error("Connection failed:", error);
     showToast(`Connection failed: ${error.message}`, "error");
@@ -965,6 +971,12 @@ function updateVolume() {
   player.setVolume(volume);
 }
 
+function updatePlayerVolume(volume, muted) {
+  volumeSlider.value = volume;
+  volumeValue.textContent = `${volume}%`;
+  updateMuteIcon(muted);
+}
+
 /**
  * Update mute icon based on state
  */
@@ -1015,11 +1027,50 @@ function applyRequiredLeadTime() {
  * Apply min buffer
  */
 function applyMinBuffer() {
-  const minBuffer = sanitizeBufferMs(parseInt(minBufferInput.value, 10), 250);
+  const minBuffer = sanitizeBufferMs(
+    parseInt(minBufferInput.value, 10),
+    250,
+    5000,
+  );
   minBufferInput.value = minBuffer;
   localStorage.setItem(STORAGE_KEYS.MIN_BUFFER, minBuffer.toString());
   player?.setMinBufferMs(minBuffer);
   showToast(`Min buffer set to ${minBuffer}ms`, "success");
+}
+
+function formatLabel(format) {
+  return `${format.codec.toUpperCase()} ${format.sample_rate / 1000}kHz ${format.channels}ch`;
+}
+
+/**
+ * List the formats the player advertised and select its current preference
+ */
+function populatePreferredFormats() {
+  const formats = player.supportedFormats;
+  preferredFormatSelect.replaceChildren(new Option("No preference", ""));
+  formats.forEach((format, index) => {
+    preferredFormatSelect.add(new Option(formatLabel(format), String(index)));
+  });
+  const preferred = JSON.stringify(player.preferredFormat);
+  const index = formats.findIndex(
+    (format) => JSON.stringify(format) === preferred,
+  );
+  preferredFormatSelect.value = index === -1 ? "" : String(index);
+}
+
+/**
+ * Apply preferred format
+ */
+function applyPreferredFormat() {
+  if (!player) return;
+  const index = preferredFormatSelect.value;
+  player.setPreferredFormat(
+    index === "" ? null : player.supportedFormats[Number(index)],
+  );
+  showToast(
+    `Preferred format set to ${preferredFormatSelect.selectedOptions[0].text}`,
+    "success",
+  );
 }
 
 /**
@@ -1075,6 +1126,7 @@ function init() {
   applyRequiredLeadTimeBtn.addEventListener("click", applyRequiredLeadTime);
   applyMinBufferBtn.addEventListener("click", applyMinBuffer);
   correctionModeSelect.addEventListener("change", applyCorrectionMode);
+  preferredFormatSelect.addEventListener("change", applyPreferredFormat);
   resyncThresholdInput?.addEventListener("change", () => {
     localStorage.setItem(
       STORAGE_KEYS.RESYNC_THRESHOLD,

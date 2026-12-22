@@ -587,8 +587,8 @@ describe("AudioScheduler drift correction (sync mode)", () => {
   // smoothedError = SYNC_ERROR_ALPHA * R. offsetForSmoothedMs sizes the raw
   // offset to land a target smoothed error in the desired band, independent of
   // the alpha value. The first chunk establishes nextPlaybackTime at offset 0.
-  // The offset is then applied for one contiguous second chunk (gap 100ms <
-  // 0.1s threshold, so the in-sync correction branch runs, not the gap branch).
+  // The offset is then applied for one contiguous second chunk (no gap, so the
+  // in-sync correction branch runs, not the gap branch).
 
   // Raw clientOffset (µs) that yields the given smoothed error (ms) after one chunk.
   function offsetForSmoothedMs(ms: number): number {
@@ -626,6 +626,32 @@ describe("AudioScheduler drift correction (sync mode)", () => {
     expect([1, -1]).toContain(h.scheduler.syncInfo.samplesAdjusted);
   });
 
+  it("keeps the following chunk contiguous after a sample deletion", () => {
+    const h = setup();
+    const base = nowUs();
+    primeFirstChunk(h, base);
+    correctOnce(h, base, -offsetForSmoothedMs(2));
+    expect(h.scheduler.syncInfo.samplesAdjusted).toBe(-1);
+
+    h.scheduler.handleDecodedChunk(makeChunk(base + 200_000, 0));
+    h.scheduler.processAudioQueue();
+    const [, b, c] = h.ctx.startedSources;
+    expect(c.started!).toBeCloseTo(b.started! + b.buffer!.duration, 9);
+
+    // Also when the following chunk replaces cleared audio.
+    h.state.clearStreamFrom(base + 200_000);
+    h.scheduler.clearBuffersFrom(base + 200_000);
+    h.scheduler.handleDecodedChunk(
+      makeChunk(base + 200_000, h.state.streamGeneration),
+    );
+    h.scheduler.processAudioQueue();
+    const replacement = h.ctx.startedSources[3];
+    expect(replacement.started!).toBeCloseTo(
+      b.started! + b.buffer!.duration,
+      9,
+    );
+  });
+
   it("uses playback-rate adjustment for medium smoothed errors in sync mode", () => {
     const h = setup();
     const base = nowUs();
@@ -657,7 +683,7 @@ describe("AudioScheduler drift correction (sync mode)", () => {
     const resyncsBefore = h.scheduler.syncInfo.resyncCount;
     // Hard resync is suppressed during the ~1s startup grace on the estimated
     // clock, so advance the wall clock past it before driving the error. Keep
-    // server timestamps contiguous (gap 100ms) so the in-sync resync branch
+    // server timestamps contiguous (no gap) so the in-sync resync branch
     // runs, not the gap branch.
     nowMsValue += 2000;
     // Drive smoothed error to 250ms (> resyncAbove 200). nowUs advanced 2s, so
@@ -682,6 +708,20 @@ describe("AudioScheduler server-timestamp gap handling", () => {
     h.scheduler.processAudioQueue();
     expect(h.scheduler.syncInfo.correctionMethod).toBe("resync");
   });
+
+  it.each([20, 99])(
+    "starts a chunk at its own timestamp after a %i ms gap",
+    (gapMs) => {
+      const { scheduler, ctx } = setup();
+      const base = nowUs();
+      scheduler.handleDecodedChunk(makeChunk(base, 0));
+      scheduler.handleDecodedChunk(makeChunk(base + 100_000 + gapMs * 1000, 0));
+      scheduler.processAudioQueue();
+
+      const [a, b] = ctx.startedSources;
+      expect(b.started!).toBeCloseTo(a.started! + 0.1 + gapMs / 1000, 6);
+    },
+  );
 });
 
 describe("AudioScheduler cutover backlog handling", () => {

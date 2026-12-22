@@ -11,11 +11,12 @@ const TIME_SYNC_REQUEST_TIMEOUT_MS = 2000;
 interface TimeSyncSample {
   measurement: number;
   t4: number;
-  rttTerm: number;
+  maxError: number;
 }
 
 export class TimeSyncManager {
   private timeSyncBurstActive = false;
+  private timeSyncBurstStartedAtMs = 0;
   private timeSyncBurstSentCount = 0;
   private timeSyncInFlightClientTransmitted: number | null = null;
   private timeSyncInFlightTimeout: ReturnType<typeof setTimeout> | null = null;
@@ -28,32 +29,36 @@ export class TimeSyncManager {
     private onSynchronized: () => void,
   ) {}
 
-  // Start an initial burst and schedule recurring bursts.
+  // Start an initial burst. Each burst schedules the next one when it ends.
   startAndSchedule(): void {
     this.stop();
-    this.startTimeSyncBurstIfIdle();
-    this.scheduleNextTimeSyncBurstTick();
+    this.startTimeSyncBurst();
   }
 
-  // Schedule the next burst tick.
-  private scheduleNextTimeSyncBurstTick(): void {
-    const timeSyncTimeout = globalThis.setTimeout(() => {
-      this.startTimeSyncBurstIfIdle();
-      this.scheduleNextTimeSyncBurstTick();
-    }, TIME_SYNC_BURST_INTERVAL_MS);
-    this.stateManager.setTimeSyncInterval(timeSyncTimeout);
-  }
-
-  private startTimeSyncBurstIfIdle(): void {
-    if (this.timeSyncBurstActive) {
-      return;
-    }
-
+  private startTimeSyncBurst(): void {
     this.timeSyncBurstActive = true;
+    this.timeSyncBurstStartedAtMs = performance.now();
     this.timeSyncBurstSentCount = 0;
     this.timeSyncBurstSamples = [];
     this.timeSyncInFlightClientTransmitted = null;
     this.sendNextTimeSyncBurstProbe();
+  }
+
+  // Start the next burst one interval after this one started, or at once if this one ran longer.
+  private scheduleNextTimeSyncBurst(): void {
+    const delayMs =
+      this.timeSyncBurstStartedAtMs +
+      TIME_SYNC_BURST_INTERVAL_MS -
+      performance.now();
+    if (delayMs <= 0) {
+      this.startTimeSyncBurst();
+      return;
+    }
+    const timeSyncTimeout = globalThis.setTimeout(
+      () => this.startTimeSyncBurst(),
+      delayMs,
+    );
+    this.stateManager.setTimeSyncInterval(timeSyncTimeout);
   }
 
   private sendNextTimeSyncBurstProbe(): void {
@@ -99,6 +104,7 @@ export class TimeSyncManager {
 
     console.warn("Sendspin: Time sync probe timed out, aborting current burst");
     this.abortTimeSyncBurst();
+    this.scheduleNextTimeSyncBurst();
   }
 
   private finalizeTimeSyncBurst(): void {
@@ -107,15 +113,18 @@ export class TimeSyncManager {
     const wasSynchronized = this.timeFilter.is_synchronized;
     const candidate = this.selectTimeSyncBurstCandidate();
     if (candidate) {
-      // Floor at 1 ms so coarse timers never yield a zero max_error.
-      const maxError = Math.max(1000, Math.trunc(candidate.rttTerm / 2));
-      this.timeFilter.update(candidate.measurement, maxError, candidate.t4);
+      this.timeFilter.update(
+        candidate.measurement,
+        candidate.maxError,
+        candidate.t4,
+      );
     }
 
     this.timeSyncBurstActive = false;
     this.timeSyncBurstSentCount = 0;
     this.timeSyncInFlightClientTransmitted = null;
     this.timeSyncBurstSamples = [];
+    this.scheduleNextTimeSyncBurst();
 
     if (!wasSynchronized && this.timeFilter.is_synchronized) {
       this.onSynchronized();
@@ -123,13 +132,13 @@ export class TimeSyncManager {
   }
 
   private selectTimeSyncBurstCandidate(): TimeSyncSample | null {
-    if (this.timeSyncBurstSamples.length === 0) {
+    const usable = this.timeSyncBurstSamples.filter((s) => s.maxError > 0);
+    if (usable.length === 0) {
       return null;
     }
 
-    // Compare raw RTT since the 1 ms max_error floor ties fast LAN samples.
-    return this.timeSyncBurstSamples.reduce((best, sample) =>
-      sample.rttTerm < best.rttTerm ? sample : best,
+    return usable.reduce((best, sample) =>
+      sample.maxError < best.maxError ? sample : best,
     );
   }
 
@@ -141,7 +150,7 @@ export class TimeSyncManager {
     this.timeSyncBurstSamples = [];
   }
 
-  // Stop all time sync activity (interval + in-flight burst).
+  // Stop all time sync activity (next burst timer + in-flight burst).
   stop(): void {
     this.stateManager.clearTimeSyncInterval();
     this.abortTimeSyncBurst();
@@ -175,11 +184,11 @@ export class TimeSyncManager {
     const measurement = Math.trunc((T2 - T1 + (T3 - T4)) / 2);
 
     // Max error (half of round-trip time): max_error = ((T4 - T1) - (T3 - T2)) / 2
-    const rttTerm = Math.max(0, T4 - T1 - (T3 - T2));
+    const maxError = Math.trunc((T4 - T1 - (T3 - T2)) / 2);
     this.timeSyncBurstSamples.push({
       measurement,
       t4: T4,
-      rttTerm,
+      maxError,
     });
 
     this.clearTimeSyncProbeTimeout();

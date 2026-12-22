@@ -13,6 +13,7 @@ export enum MessageType {
   SERVER_COMMAND = "server/command",
   STREAM_START = "stream/start",
   STREAM_CLEAR = "stream/clear",
+  /** @deprecated Removed from the spec. Use `setPreferredFormat` instead. */
   STREAM_REQUEST_FORMAT = "stream/request-format",
   STREAM_END = "stream/end",
   GROUP_UPDATE = "group/update",
@@ -121,6 +122,7 @@ export interface ClientState {
       required_lead_time_ms: number;
       min_buffer_ms: number;
       supported_commands: Array<"volume" | "mute" | "set_output_delay">;
+      format?: SupportedFormat;
     };
   };
 }
@@ -573,14 +575,15 @@ export interface ReconnectConfig {
 
 /**
  * An application-specific role, advertised in client/hello after the built-in
- * roles. Callbacks are called as methods, so a class instance works.
+ * roles, or a custom version of a built-in role, advertised ahead of it.
+ * Callbacks are called as methods, so a class instance works.
  */
 export interface ApplicationRole {
-  /** Role name with an explicit version, starting with "_", such as "_example_display@v1". */
+  /** Role name with an explicit version, such as "_example_display@v1", or a built-in role with a "_" version, such as "player@_experimental". */
   id: string;
   /** Support object sent in client/hello under "<id>_support". */
   support?: object;
-  /** Binary message IDs (192-255) the role sends or receives. Versions of one family may share IDs, other families may not. */
+  /** Binary message IDs (192-255, plus 4-7 for a player version) the role sends or receives. Versions of one family may share IDs, other families may not. */
   binaryMessageIds?: number[];
   /** The role's client/state object, read for every client/state while the role is active. */
   getState?(): object;
@@ -636,7 +639,10 @@ export interface SendspinCoreConfig {
    */
   url?: string;
 
-  /** Human-readable name for this player. Auto-generated if not provided. */
+  /**
+   * Human-readable name for this player. Auto-generated if not provided.
+   * This and the device info below are cut to 64 bytes of UTF-8 when longer.
+   */
   clientName?: string;
 
   /** Product name advertised in client/hello. Omitted when not set. */
@@ -732,7 +738,7 @@ export interface SendspinCoreConfig {
    * Requested minimum ongoing buffer duration in milliseconds reported to the
    * server via client/state, to absorb network jitter during playback.
    * Can be updated at runtime via setMinBufferMs.
-   * Default: 250.
+   * Range 0-5000. Default: 250.
    */
   minBufferMs?: number;
 
@@ -853,7 +859,11 @@ export interface SendspinCoreConfig {
    */
   pairingPskLocations?: PairSecretLocation[];
 
-  /** Application-specific roles to advertise and serve, in preference order. */
+  /**
+   * Application-specific roles to advertise and serve, in preference order.
+   * The constructor throws a RangeError when their support objects push
+   * client/hello over 16384 bytes of UTF-8 JSON or 10 levels of nesting.
+   */
   applicationRoles?: ApplicationRole[];
 
   /** Callback when player state changes (local or from server). */

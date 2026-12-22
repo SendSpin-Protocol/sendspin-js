@@ -165,9 +165,8 @@ describe("SendspinCore (offline)", () => {
       expect(onAudioData).not.toHaveBeenCalled();
     });
 
-    it("closes the connection on an audio message shorter than 13 bytes", () => {
+    it("closes the connection on an audio message shorter than 13 bytes, even with no player role active", () => {
       vi.spyOn(console, "warn").mockImplementation(() => {});
-      core._stateManager.currentStreamFormat = PCM_FORMAT;
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       const internals = core as any;
       const close = vi.spyOn(internals.transport, "close");
@@ -175,20 +174,10 @@ describe("SendspinCore (offline)", () => {
 
       const chunk = new Uint8Array(12);
       chunk[0] = 4;
-      core.handleBinaryMessage(chunk.buffer);
+      internals.transport.cb.onBinaryMessage(chunk, 0);
 
       expect(close).toHaveBeenCalledOnce();
       expect(decode).not.toHaveBeenCalled();
-    });
-
-    it("ignores binary IDs other than audio chunks without an audio warning", () => {
-      const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
-      const artwork = new Uint8Array(20);
-      artwork[0] = 8;
-
-      core.handleBinaryMessage(artwork.buffer);
-
-      expect(warn).not.toHaveBeenCalled();
     });
 
     it("drops a chunk still decoding when stream/clear arrives", async () => {
@@ -292,6 +281,29 @@ describe("SendspinCore (offline)", () => {
       await new Promise((resolve) => setTimeout(resolve, 0));
 
       expect(onAudioData).not.toHaveBeenCalled();
+    });
+  });
+
+  describe("server data limits", () => {
+    afterEach(() => vi.restoreAllMocks());
+
+    it("closes the connection on an out-of-range server value without applying the message", () => {
+      vi.spyOn(console, "warn").mockImplementation(() => {});
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      const internals = core as any;
+      const close = vi.spyOn(internals.transport, "close");
+
+      internals.routeControl({
+        type: "group/update",
+        payload: {
+          playback_state: "playing",
+          group_id: "1b4e28ba-2fa1-11d2-883f-0016d3cca427",
+          group_name: "Kitchen",
+        },
+      });
+
+      expect(close).toHaveBeenCalledOnce();
+      expect(core._stateManager.groupState).toEqual({});
     });
   });
 
@@ -706,13 +718,13 @@ describe("SendspinCore output delay persistence", () => {
     (core as any).routeControl({
       type: "server/command",
       payload: {
-        player: { command: "set_output_delay", output_delay_ms: 9999 },
+        player: { command: "set_output_delay", output_delay_ms: 1234 },
       },
     });
 
-    expect(storage.data.get(STATIC_DELAY_KEY)).toBe("5000");
+    expect(storage.data.get(STATIC_DELAY_KEY)).toBe("1234");
     expect(send.mock.calls.at(-1)![0].payload.player.output_delay_ms).toBe(
-      5000,
+      1234,
     );
     core._stateManager.clearAllIntervals();
   });
@@ -762,6 +774,80 @@ describe("SendspinCore output delay persistence", () => {
 
     expect(() => core.handleSyncDelayChange(123)).not.toThrow();
     expect(core.getSyncDelayMs()).toBe(123);
+  });
+});
+
+describe("SendspinCore set_output_delay offer", () => {
+  const RECORD = {
+    psk: Buffer.from(new Uint8Array(32).fill(7)).toString("base64url"),
+    serverId: "other-server",
+  };
+
+  const playerCommands = (send: ReturnType<typeof vi.fn>): string[] =>
+    send.mock.calls.filter(([m]) => m.type === "client/state").at(-1)![0]
+      .payload.player.supported_commands;
+
+  it.each([
+    { session: "unpaired", record: false, offered: true },
+    { session: "unpaired", record: true, offered: false },
+    { session: "paired", record: true, offered: true },
+    { session: "paired", record: false, offered: true },
+  ])(
+    "on an $session session with record=$record, offered=$offered",
+    ({ session, record, offered }) => {
+      const core = new SendspinCore({
+        url: "ws://h",
+        longTermPsks: record ? [RECORD] : [],
+      });
+      if (session === "paired") {
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        (core as any).transport.matched = { category: "long_term" };
+      }
+      const send = spySend(core);
+      core._timeFilter.update(0, 500, 1_000_000);
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      (core as any).routeControl({
+        type: "server/activate",
+        payload: { activities: ["playback"], active_roles: ["player@v1"] },
+      });
+
+      expect(playerCommands(send).includes("set_output_delay")).toBe(offered);
+      core._stateManager.clearAllIntervals();
+    },
+  );
+
+  it("withdraws set_output_delay from client/state when a pairing finalizes", () => {
+    const core = new SendspinCore({ url: "ws://h" });
+    const send = spySend(core);
+    activatePlayer(core, send);
+
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const internals = core as any;
+    internals.pskStore.addLongTerm(new Uint8Array(32).fill(9), "new-server");
+    internals.pairing.deps.onEvent("finalized");
+
+    expect(playerCommands(send)).toEqual(["volume", "mute"]);
+    core._stateManager.clearAllIntervals();
+  });
+
+  it("withdraws set_output_delay after another instance on the same storage pairs", () => {
+    vi.useFakeTimers();
+    const storage = makeStorage();
+    const core = new SendspinCore({ url: "ws://h", storage });
+    const other = new SendspinCore({ url: "ws://h", storage });
+    const send = spySend(core);
+    activatePlayer(core, send);
+
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    (other as any).pskStore.addLongTerm(
+      new Uint8Array(32).fill(9),
+      "new-server",
+    );
+    vi.advanceTimersByTime(5000);
+
+    expect(playerCommands(send)).toEqual(["volume", "mute"]);
+    core._stateManager.clearAllIntervals();
+    vi.useRealTimers();
   });
 });
 
