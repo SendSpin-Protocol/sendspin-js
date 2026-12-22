@@ -75,6 +75,12 @@ function setup(roles: ApplicationRole[]) {
   };
 }
 
+function syncClock(core: SendspinCore): void {
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const { timeFilter } = core as any;
+  vi.spyOn(timeFilter, "is_synchronized", "get").mockReturnValue(true);
+}
+
 let current: SendspinCore | null = null;
 function track<T extends { core: SendspinCore }>(t: T): T {
   current = t.core;
@@ -237,6 +243,7 @@ describe("application role activation", () => {
       getState: () => ({ brightness: 3 }),
     });
     const t = track(setup([role]));
+    syncClock(t.core);
     role.onActivate = vi.fn((session) => {
       role.session = session;
       statesBeforeActivate = t.sent("client/state").length;
@@ -258,6 +265,7 @@ describe("application role activation", () => {
     const v1 = makeRole(DISPLAY_V1, { getState: () => ({ on: true }) });
     const v2 = makeRole(DISPLAY_V2, { getState: () => ({ on: true }) });
     const t = track(setup([v2, v1]));
+    syncClock(t.core);
     t.activate([DISPLAY_V1]);
     t.sendControl.mockClear();
 
@@ -381,6 +389,7 @@ describe("application role activation", () => {
     });
     const other = makeRole("_example_light@v1", { binaryMessageIds: [] });
     const t = track(setup([broken, other]));
+    syncClock(t.core);
     vi.spyOn(console, "error").mockImplementation(() => {});
 
     t.activate([DISPLAY_V1, "_example_light@v1"]);
@@ -542,12 +551,6 @@ describe("custom versions of spec roles the SDK does not implement", () => {
   const VISUALIZER = "visualizer@_x";
   const SOURCE = "source@_x";
 
-  function syncClock(core: SendspinCore): void {
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const { timeFilter } = core as any;
-    vi.spyOn(timeFilter, "is_synchronized", "get").mockReturnValue(true);
-  }
-
   it("runs a visualizer stream from activation to removal", () => {
     const state = { types: ["loudness"], rate_max: 30 };
     const role = makeRole(VISUALIZER, {
@@ -555,6 +558,7 @@ describe("custom versions of spec roles the SDK does not implement", () => {
       getState: () => state,
     });
     const t = track(setup([role]));
+    syncClock(t.core);
     t.route("server/hello", { name: "Server" });
     t.activate([VISUALIZER]);
     expect(t.sent("client/state")[0][0].payload.visualizer).toEqual(state);

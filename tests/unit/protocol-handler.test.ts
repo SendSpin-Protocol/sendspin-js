@@ -301,6 +301,11 @@ describe("ProtocolHandler extra", () => {
       vi.restoreAllMocks();
     });
 
+    const metadata = (timestamp: number, title: string) => ({
+      type: "server/state",
+      payload: { metadata: { timestamp, title } },
+    });
+
     it("defers metadata until its timestamp, translated by the time filter", () => {
       // Server clock runs 5 s ahead, so server time 7 s is local time 2 s,
       // 1 s after the mocked local now of 1 s.
@@ -311,32 +316,83 @@ describe("ProtocolHandler extra", () => {
         payload: { activities: [], active_roles: ["metadata@v1"] },
       });
 
-      dispatch(handler, {
-        type: "server/state",
-        payload: { metadata: { timestamp: 7_000_000, title: "Next" } },
-      });
+      dispatch(handler, metadata(5_500_000, "Current"));
+      dispatch(handler, metadata(7_000_000, "Next"));
       vi.advanceTimersByTime(999);
-      expect(stateManager.serverState.metadata).toBeUndefined();
+      expect(stateManager.serverState.metadata?.title).toBe("Current");
 
       vi.advanceTimersByTime(1);
       expect(stateManager.serverState.metadata?.title).toBe("Next");
     });
 
-    it("holds metadata until the clock syncs, then replays it in arrival order", () => {
+    it("applies the first metadata after the role is added or re-added at once", () => {
+      // Server clock runs 5 s ahead, so both timestamps are in the future.
+      timeFilter.update(5_000_000, 500, 900_000);
+      const handler = makeHandler();
+      const activateRoles = (active_roles: string[]) =>
+        dispatch(handler, {
+          type: "server/activate",
+          payload: { activities: [], active_roles },
+        });
+      activateRoles(["metadata@v1"]);
+      dispatch(handler, metadata(6_001_000, "First"));
+      expect(stateManager.serverState.metadata?.title).toBe("First");
+
+      activateRoles([]);
+      activateRoles(["metadata@v1"]);
+      dispatch(handler, metadata(6_002_000, "Re-added"));
+      expect(stateManager.serverState.metadata?.title).toBe("Re-added");
+    });
+
+    it("applies the first metadata after a reconnect at once", () => {
+      timeFilter.update(5_000_000, 500, 900_000);
+      const handler = makeHandler();
+      const connect = () =>
+        dispatch(handler, {
+          type: "server/activate",
+          payload: { activities: [], active_roles: ["metadata@v1"] },
+        });
+      connect();
+      dispatch(handler, metadata(5_500_000, "Before"));
+      handler.resetActivation();
+      connect();
+
+      dispatch(handler, metadata(6_001_000, "After"));
+
+      expect(stateManager.serverState.metadata?.title).toBe("After");
+    });
+
+    it("schedules metadata after a re-handshake that kept the role", () => {
+      timeFilter.update(5_000_000, 500, 900_000);
+      const handler = makeHandler();
+      const message = {
+        type: "server/activate",
+        payload: { activities: [], active_roles: ["metadata@v1"] },
+      };
+      dispatch(handler, message);
+      dispatch(handler, metadata(5_500_000, "Current"));
+      handler.resetActivation(true);
+      dispatch(handler, message);
+
+      dispatch(handler, metadata(7_000_000, "Next"));
+
+      expect(stateManager.serverState.metadata?.title).toBe("Current");
+      vi.advanceTimersByTime(1000);
+      expect(stateManager.serverState.metadata?.title).toBe("Next");
+    });
+
+    // A server may send server/state before the client reports its first state.
+    it("holds later metadata until the clock syncs, then replays it in arrival order", () => {
       const handler = makeHandler();
       dispatch(handler, {
         type: "server/activate",
         payload: { activities: [], active_roles: ["metadata@v1"] },
       });
-      dispatch(handler, {
-        type: "server/state",
-        payload: { metadata: { timestamp: 500_000, title: "Current" } },
-      });
-      dispatch(handler, {
-        type: "server/state",
-        payload: { metadata: { timestamp: 3_000_000, title: "Next" } },
-      });
-      expect(stateManager.serverState.metadata).toBeUndefined();
+      dispatch(handler, metadata(400_000, "First"));
+      expect(stateManager.serverState.metadata?.title).toBe("First");
+      dispatch(handler, metadata(500_000, "Current"));
+      dispatch(handler, metadata(3_000_000, "Next"));
+      expect(stateManager.serverState.metadata?.title).toBe("First");
 
       // Zero offset, so server time 3 s is 2 s after the mocked local now of 1 s.
       completeTimeSyncBurst(handler, send);
@@ -779,17 +835,23 @@ describe("ProtocolHandler extra", () => {
       expect(streamHandler.handleTimeSynchronized).toHaveBeenCalledOnce();
     });
 
-    it("sends client/state before time sync without the player role", () => {
-      timeFilter = new SendspinTimeFilter();
-      const handler = makeHandler();
-      dispatch(handler, {
-        type: "server/activate",
-        payload: { activities: [], active_roles: ["controller@v1"] },
-      });
+    it.each([[["controller@v1"]], [["metadata@v1"]], [[]]])(
+      "holds the first client/state until the clock syncs with active_roles %j",
+      (active_roles) => {
+        timeFilter = new SendspinTimeFilter();
+        const handler = makeHandler();
+        dispatch(handler, {
+          type: "server/activate",
+          payload: { activities: [], active_roles },
+        });
+        expect(lastSent(send, "client/state")).toBeUndefined();
 
-      const state = lastSent(send, "client/state")!;
-      expect((state.payload as Record<string, unknown>).available).toBe(true);
-    });
+        completeTimeSyncBurst(handler, send);
+
+        const state = lastSent(send, "client/state")!;
+        expect((state.payload as Record<string, unknown>).available).toBe(true);
+      },
+    );
 
     it("includes output_delay_ms clamped to 0-5000", () => {
       streamHandler = makeStreamHandlerWithDelay(9999);
