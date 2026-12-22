@@ -60,6 +60,12 @@ const ABORT_REASONS: Record<PairAbortReason, true> = {
   user_cancelled: true,
 };
 
+function isAbortReason(reason: unknown): reason is PairAbortReason {
+  return (
+    typeof reason === "string" && Object.keys(ABORT_REASONS).includes(reason)
+  );
+}
+
 const CODE_METHODS: readonly PairMethod[] = [
   "dynamic_pairing_code",
   "static_pairing_code",
@@ -435,16 +441,14 @@ export class PairingManager {
    * an already-ended attempt has no effect. The app shows the reason during the
    * output hold, so text the spec does not define is not passed on.
    */
-  onAbort(reason: string): void {
+  onAbort(reason: unknown): void {
     if (this.phase === "idle" && !this.pendingPsk) return;
     this.clearAttempt();
-    if (ABORT_REASONS[reason as PairAbortReason] !== true) {
-      console.warn(
-        `Sendspin: server aborted pairing with the undefined reason ${JSON.stringify(reason)}, so the server is non-compliant.`,
-      );
-      reason = "unknown";
-    }
-    this.deps.onEvent?.("aborted", reason);
+    if (isAbortReason(reason)) return this.deps.onEvent?.("aborted", reason);
+    console.warn(
+      `Sendspin: server aborted pairing with the undefined reason ${JSON.stringify(reason)}, so the server is non-compliant.`,
+    );
+    this.deps.onEvent?.("aborted", "unknown");
   }
 
   /**

@@ -261,7 +261,7 @@ export class SendspinCore implements StreamHandler {
       return this.pairing.onPairFinalize();
     if (msg.type === "pair/abort") {
       return this.pairing.onAbort(
-        ((msg.payload ?? {}) as { reason?: string }).reason ?? "",
+        ((msg.payload ?? {}) as { reason?: unknown }).reason ?? "",
       );
     }
     this.protocolHandler.handleServerMessage(msg as never, receivedAtUs);

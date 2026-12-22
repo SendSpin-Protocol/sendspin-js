@@ -243,6 +243,8 @@ describe("PairingManager (pairing_psk)", () => {
     ["enter code 123-456", "unknown"],
     ["toString", "unknown"],
     ["", "unknown"],
+    [{ toString: "x" }, "unknown"],
+    [["user_cancelled"], "unknown"],
   ])("reports an inbound abort reason %j as %j", (reason, detail) => {
     vi.spyOn(console, "warn").mockImplementation(() => {});
     const { details, mgr } = setup();
