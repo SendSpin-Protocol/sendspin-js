@@ -1,8 +1,18 @@
 import type { ApplicationRole, ApplicationRoleSession } from "../types.js";
 
-const ROLE_ID = /^_[^@]+@[^@]+$/;
+const ROLE_ID = /^([^@]+)@([^@]+)$/;
+// At most 64 bytes of ASCII 0x21-0x7e other than `"` and `\`.
+const ROLE_ID_CHARS = /^[!#-[\]-~]{1,64}$/;
 const MIN_BINARY_ID = 192;
 const MAX_BINARY_ID = 255;
+// Binary message IDs a custom version of a built-in role shares with it.
+const BUILT_IN_BINARY_IDS: Record<string, [number, number]> = {
+  player: [4, 7],
+};
+const DEFAULT_CLEARED_FAMILIES = ["player", "visualizer"];
+// Families whose streams carry data only while 'playback' is in activities.
+const PLAYBACK_FAMILIES = new Set(["player", "visualizer"]);
+const NO_CHANGE = { changed: false, addedState: false };
 
 interface ApplicationRoleDeps {
   sendControl(msg: object, role: string): void;
@@ -19,24 +29,47 @@ interface Activation {
 
 const familyOf = (id: string): string => id.split("@")[0];
 
-function validate(roles: ApplicationRole[]): void {
+function validate(
+  roles: ApplicationRole[],
+  builtInFamilies: ReadonlySet<string>,
+): void {
   const ids = new Set<string>();
   const binaryOwners = new Map<number, string>();
   for (const role of roles) {
-    if (!ROLE_ID.test(role.id)) {
+    if (!ROLE_ID_CHARS.test(role.id)) {
       throw new Error(
-        `Application role id ${JSON.stringify(role.id)} must start with "_" and end in "@<version>"`,
+        `Application role id ${JSON.stringify(role.id)} must be at most 64 bytes of ASCII 0x21-0x7e other than '"' and '\\'`,
+      );
+    }
+    const [, family, version] = ROLE_ID.exec(role.id) ?? [];
+    if (
+      !family ||
+      !(
+        family.startsWith("_") ||
+        (builtInFamilies.has(family) && version.startsWith("_"))
+      )
+    ) {
+      throw new Error(
+        `Application role id ${JSON.stringify(role.id)} must be "_<name>@<version>", or "<built-in role>@_<version>" such as "player@_experimental"`,
       );
     }
     if (ids.has(role.id)) {
       throw new Error(`Application role ${role.id} is listed twice`);
     }
     ids.add(role.id);
-    const family = familyOf(role.id);
+    const builtInIds = BUILT_IN_BINARY_IDS[family];
     for (const id of role.binaryMessageIds ?? []) {
-      if (!Number.isInteger(id) || id < MIN_BINARY_ID || id > MAX_BINARY_ID) {
+      const inBuiltInRange =
+        builtInIds !== undefined && id >= builtInIds[0] && id <= builtInIds[1];
+      if (
+        !Number.isInteger(id) ||
+        !(inBuiltInRange || (id >= MIN_BINARY_ID && id <= MAX_BINARY_ID))
+      ) {
+        const ranges = builtInIds
+          ? `${builtInIds[0]}-${builtInIds[1]} and `
+          : "";
         throw new RangeError(
-          `Application role ${role.id} binary message ID ${id} is outside ${MIN_BINARY_ID}-${MAX_BINARY_ID}`,
+          `Application role ${role.id} binary message ID ${id} is outside ${ranges}${MIN_BINARY_ID}-${MAX_BINARY_ID}`,
         );
       }
       const owner = binaryOwners.get(id);
@@ -51,15 +84,29 @@ function validate(roles: ApplicationRole[]): void {
 }
 
 export class ApplicationRoles {
+  private roles: ApplicationRole[];
+  private builtIns: Set<ApplicationRole>;
   private active = new Map<ApplicationRole, Activation>();
   private serverHello: Record<string, unknown> = {};
   private connection = 0;
+  private playback = false;
 
   constructor(
-    private roles: ApplicationRole[],
+    builtIns: ApplicationRole[],
+    appRoles: ApplicationRole[],
     private deps: ApplicationRoleDeps,
   ) {
-    validate(roles);
+    const builtInFamilies = new Set(builtIns.map((role) => familyOf(role.id)));
+    validate(appRoles, builtInFamilies);
+    const isBuiltInVersion = (role: ApplicationRole) =>
+      builtInFamilies.has(familyOf(role.id));
+    // Custom versions of built-in roles go first, so the server prefers them.
+    this.roles = [
+      ...appRoles.filter(isBuiltInVersion),
+      ...builtIns,
+      ...appRoles.filter((role) => !isBuiltInVersion(role)),
+    ];
+    this.builtIns = new Set(builtIns);
   }
 
   get supportedRoles(): string[] {
@@ -74,37 +121,69 @@ export class ApplicationRoles {
     );
   }
 
-  /** Returns whether a role was added. */
-  applyActivation(activeRoles: ReadonlySet<string>): boolean {
+  /** Reports whether a role was added or removed, and whether an added role reports client/state. */
+  applyActivation(
+    activeRoles: ReadonlySet<string>,
+    playback = this.playback,
+  ): {
+    changed: boolean;
+    addedState: boolean;
+  } {
     const connection = this.connection;
-    for (const [role, activation] of this.active) {
-      if (activeRoles.has(role.id)) continue;
-      this.active.delete(role);
-      if (activation.clientStreamOpen) {
+    const playbackDropped = this.playback && !playback;
+    this.playback = playback;
+    const removed = [...this.active].filter(
+      ([role]) => !activeRoles.has(role.id),
+    );
+    // Remove every role first, so no callback can use a removed role.
+    for (const [role] of removed) this.active.delete(role);
+    if (playbackDropped) {
+      for (const [role, activation] of this.active) {
+        if (!activation.streamActive || !this.isPlaybackRole(role)) continue;
+        console.warn(
+          `Sendspin: server dropped 'playback' without stream/end for ${role.id}, so the server is non-compliant. Ending the stream.`,
+        );
+        activation.streamActive = false;
+        call(role, "onStreamEnd", () => role.onStreamEnd?.());
+      }
+    }
+    for (const [role, activation] of removed) {
+      if (activation.clientStreamOpen && this.connection === connection) {
         this.deps.sendControl(clientStreamEnd(role), role.id);
       }
       call(role, "onDeactivate", () => role.onDeactivate?.());
-      if (this.connection !== connection) return false;
     }
-    let added = false;
+    if (this.connection !== connection) return NO_CHANGE;
+    let changed = removed.length > 0;
+    let addedState = false;
     for (const role of this.roles) {
       if (!activeRoles.has(role.id) || this.active.has(role)) continue;
+      changed = true;
       const activation = { streamActive: false, clientStreamOpen: false };
       this.active.set(role, activation);
-      added = true;
+      if (role.getState) addedState = true;
       const session = this.createSession(role, activation);
       call(role, "onActivate", () => role.onActivate?.(session));
-      if (this.connection !== connection) return false;
+      if (this.connection !== connection) return NO_CHANGE;
     }
-    return added;
+    return { changed, addedState };
   }
 
-  /** Deactivate every role without messaging the server, which is gone. */
+  isActive(family: string): boolean {
+    return [...this.active.keys()].some((role) => familyOf(role.id) === family);
+  }
+
+  isVersionActive(id: string): boolean {
+    return [...this.active.keys()].some((role) => role.id === id);
+  }
+
+  /** Deactivate every role without messaging the server, and without calling built-in roles. */
   deactivateAll(): void {
     this.connection++;
     const roles = [...this.active.keys()];
     this.active.clear();
     for (const role of roles) {
+      if (this.builtIns.has(role)) continue;
       call(role, "onDeactivate", () => role.onDeactivate?.());
     }
   }
@@ -147,7 +226,10 @@ export class ApplicationRoles {
           }
           break;
         case "stream/start":
-          if (family in payload) {
+          if (
+            family in payload &&
+            (this.playback || !this.isPlaybackRole(role))
+          ) {
             const isUpdate = activation.streamActive;
             activation.streamActive = true;
             call(role, "onStreamStart", () =>
@@ -160,8 +242,7 @@ export class ApplicationRoles {
           }
           break;
         case "stream/clear":
-          // Without a role list, stream/clear targets only player and visualizer.
-          if (roles?.includes(family)) {
+          if ((roles ?? DEFAULT_CLEARED_FAMILIES).includes(family)) {
             call(role, "onStreamClear", () =>
               role.onStreamClear?.(
                 serverTransmittedUs,
@@ -180,18 +261,20 @@ export class ApplicationRoles {
     }
   }
 
-  /** Returns false for IDs below the application range, which the caller handles. */
-  handleBinary(bytes: Uint8Array, receivedAtUs: number): boolean {
+  handleBinary(bytes: Uint8Array, receivedAtUs: number): void {
     const id = bytes[0];
-    if (id < MIN_BINARY_ID) return false;
     for (const role of this.active.keys()) {
       if (!role.binaryMessageIds?.includes(id)) continue;
+      if (!this.playback && this.isPlaybackRole(role)) break;
       call(role, "onBinaryMessage", () =>
         role.onBinaryMessage?.(id, bytes.subarray(1), receivedAtUs),
       );
       break;
     }
-    return true;
+  }
+
+  private isPlaybackRole(role: ApplicationRole): boolean {
+    return PLAYBACK_FAMILIES.has(familyOf(role.id));
   }
 
   private createSession(
@@ -248,7 +331,7 @@ function call<T>(
   try {
     return fn();
   } catch (e) {
-    console.error(`Sendspin: application role ${role.id} ${hook} threw`, e);
+    console.error(`Sendspin: role ${role.id} ${hook} threw`, e);
     return undefined;
   }
 }

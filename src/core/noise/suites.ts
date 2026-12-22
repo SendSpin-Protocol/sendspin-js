@@ -16,13 +16,13 @@ export interface CipherSuite {
   /** AEAD encrypt: 32-byte key, 64-bit counter n, associated data, plaintext. */
   aeadEncrypt(
     key: Uint8Array,
-    n: bigint,
+    n: number,
     ad: Uint8Array,
     plaintext: Uint8Array,
   ): Uint8Array;
   aeadDecrypt(
     key: Uint8Array,
-    n: bigint,
+    n: number,
     ad: Uint8Array,
     ciphertext: Uint8Array,
   ): Uint8Array;
@@ -33,13 +33,17 @@ export interface CipherSuite {
 const NONCE = new Uint8Array(12);
 const NONCE_VIEW = new DataView(NONCE.buffer);
 
-function nonceLE(n: bigint): Uint8Array {
-  NONCE_VIEW.setBigUint64(4, n, true);
+const TWO_32 = 0x100000000;
+
+function nonceLE(n: number): Uint8Array {
+  NONCE_VIEW.setUint32(4, n % TWO_32, true);
+  NONCE_VIEW.setUint32(8, Math.floor(n / TWO_32), true);
   return NONCE;
 }
 
-function nonceBE(n: bigint): Uint8Array {
-  NONCE_VIEW.setBigUint64(4, n, false);
+function nonceBE(n: number): Uint8Array {
+  NONCE_VIEW.setUint32(4, Math.floor(n / TWO_32), false);
+  NONCE_VIEW.setUint32(8, n % TWO_32, false);
   return NONCE;
 }
 

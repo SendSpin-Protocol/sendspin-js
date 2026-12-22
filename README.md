@@ -15,7 +15,7 @@ import { SendspinPlayer } from '@sendspin/sendspin-js';
 
 const player = new SendspinPlayer({
   url: 'ws://your-server:8095/sendspin',
-  clientName: 'My Web Player',
+  clientName: 'My Web Player',  // This and the next three are cut to 64 bytes of UTF-8
   productName: 'My App',
   manufacturer: 'My Company',
   softwareVersion: '1.2.0',
@@ -211,6 +211,8 @@ player.setRequiredLeadTimeMs(300);
 player.setMinBufferMs(1500);
 ```
 
+`minBufferMs` ranges 0-5000. A value outside that range throws a `RangeError`.
+
 ### Preferred format
 
 `supportedFormats` lists the formats the player advertises to the server, in
@@ -345,7 +347,9 @@ await core.connect();
 ### Application-specific roles
 
 Apps can add their own roles next to the built-in ones. A role's name starts
-with `_` and carries a version. Its messages use the name without the version
+with `_` and carries a version. The full ID, such as `_example_display@v1`,
+must be at most 64 bytes of ASCII 0x21-0x7e other than `"` and `\`, and
+registering any other ID throws. Its messages use the name without the version
 as their key, and its binary message IDs come from 192-255. The SDK advertises
 the role, tracks whether the server activated it, and calls the role only while
 it is active.
@@ -379,6 +383,10 @@ display?.sendCommand({ command: 'touch', x: 10, y: 20 });
 display?.sendState();  // after screen.brightness changed
 ```
 
+Support objects count toward the `client/hello` limits of 16384 bytes of UTF-8
+JSON and 10 levels of nesting. The constructor throws a `RangeError` when the
+hello would exceed either.
+
 `getState` is read for every `client/state`, so keep it synchronous and cheap.
 `onDeactivate` runs when the server removes the role or the connection closes:
 stop all output, clear buffers and drop the role's server state there.
@@ -390,6 +398,19 @@ in microseconds of `performance.now()` (`computeClientTime`,
 A role can also stream to the server with `startClientStream` and
 `endClientStream`. When the server removes a role whose stream to the server
 is open, the SDK ends that stream for it.
+
+An app can also add its own version of a built-in role (`player`,
+`controller` or `metadata`), such as `player@_experimental`. Its version
+starts with `_`, its support object goes under `player@_experimental_support`,
+and a custom player version may also use the player's binary message IDs
+(4-7). The SDK advertises it ahead of the built-in version, so a server that
+implements it activates it instead. While it is active, it receives that
+role's messages and the built-in version stays inactive, so the SDK's own
+handling of that role (such as `serverState.metadata` for `metadata`) stops.
+Like the built-in player, a custom player version receives no `stream/start`
+objects or audio while `'playback'` is not among the connection's
+activities, and its `onStreamEnd` is called if the server drops `'playback'`
+while its stream is active.
 
 ## Local development
 

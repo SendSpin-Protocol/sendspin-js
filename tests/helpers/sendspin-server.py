@@ -243,7 +243,7 @@ class HarnessServer:
 
     async def trust_unpaired(self, client_id: str) -> dict[str, Any]:
         assert self.server is not None
-        await self.server.trust_unpaired(client_id)
+        await self.server.approve_unpaired(client_id)
         return await self.status(client_id)
 
     async def wait_client_state(
