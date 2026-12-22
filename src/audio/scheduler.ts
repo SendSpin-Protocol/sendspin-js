@@ -938,6 +938,8 @@ export class AudioScheduler {
             const gapSec = gapFrames / chunk.buffer.sampleRate;
             this.nextPlaybackTime += gapSec;
             this.nextScheduleTime += gapSec;
+            // Audio placed earlier can fill the gap and run past its end.
+            followsPlaced = false;
           }
           const syncErrorSec = this.nextPlaybackTime - targetPlaybackTime;
           const syncErrorMs = syncErrorSec * 1000;
