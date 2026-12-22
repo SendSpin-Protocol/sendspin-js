@@ -372,5 +372,24 @@ describe("SendspinDecoder", () => {
 
       expect(chunks[0].serverTimeUs).toBe(largeTimestamp);
     });
+
+    it("reads a timestamp whose low 32 bits have the top bit set", async () => {
+      const format: StreamFormat = {
+        codec: "pcm",
+        sample_rate: 48000,
+        channels: 2,
+        bit_depth: 16,
+      };
+
+      const timestamp = 1_700_000_000_000_000 + 0x80000000;
+      const message = buildBinaryMessage(
+        timestamp,
+        createPcm16Sine(960, 2).buffer,
+      );
+
+      await decoder.handleBinaryMessage(message, format, 0);
+
+      expect(chunks[0].serverTimeUs).toBe(timestamp);
+    });
   });
 });

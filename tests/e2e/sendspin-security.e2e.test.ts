@@ -330,6 +330,31 @@ describe("Sendspin encryption and pairing E2E (aiosendspin)", () => {
     expect(state.semantic_state).toEqual(expectedState);
   });
 
+  it("withholds set_output_delay on an unpaired session once the client holds a pairing record", async () => {
+    const storage = memoryStorage();
+    storage.setItem(
+      "sendspin-psks",
+      JSON.stringify([
+        {
+          psk: randomBytes(32).toString("base64url"),
+          serverId: "another-server",
+        },
+      ]),
+    );
+    const connection = await connect({
+      clientName: "Unpaired client with a pairing record",
+      storage,
+      unpairedAccess: true,
+    });
+    connection.core.setVolume(43);
+
+    await server.trustUnpaired(connection.core.clientId);
+    const state = await server.waitForClientState(connection.core.clientId, 43);
+    expect(state.raw_payload.player).toMatchObject({
+      supported_commands: ["volume", "mute"],
+    });
+  });
+
   it("server adopts the preferred format from client/state", async () => {
     const connection = await connect({
       clientName: "Preferred format client",
@@ -404,6 +429,14 @@ describe("Sendspin encryption and pairing E2E (aiosendspin)", () => {
       expect(connection.outboundText).toHaveLength(outboundTextCount);
       expect(connection.inboundText).toHaveLength(inboundTextCount);
       await waitFor(() => events.includes("finalized"));
+      connection.core.setVolume(44);
+      const paired = await server.waitForClientState(
+        connection.core.clientId,
+        44,
+      );
+      expect(paired.raw_payload.player).toMatchObject({
+        supported_commands: ["volume", "mute", "set_output_delay"],
+      });
 
       connection.core.disconnect();
       connection.socket.close();
