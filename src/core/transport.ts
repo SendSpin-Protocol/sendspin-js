@@ -9,6 +9,7 @@ import { base64urlEncode, base64urlDecode } from "./noise/base64url.js";
 import { SENTINEL_PSK_ID } from "./noise/constants.js";
 import { authorizeActivate } from "./activate-authorization.js";
 import { isSourceRole } from "./application-roles.js";
+import { cleanText } from "./plain-text.js";
 import {
   BASE64URL_32_BYTES,
   activeRolesViolation,
@@ -31,6 +32,11 @@ const MSG_TYPE_FRAGMENT = 1;
 const FRAGMENT_FLAG_LAST = 0x01;
 const FRAGMENT_FLAG_FIRST = 0x02;
 const FRAGMENT_FLAGS_RESERVED = 0xfc;
+const SERVER_ERROR_REASONS = [
+  "unsupported_version",
+  "unsupported_suite",
+  "malformed",
+];
 
 type State = "idle" | "await_server_init" | "await_noise1" | "transport";
 
@@ -251,8 +257,11 @@ export class SendspinTransport {
       payload: Record<string, unknown>;
     };
     if (this.state === "await_server_init" && msg.type === "server/error") {
+      const reason = String(msg.payload?.reason);
       console.error(
-        `Sendspin: Server refused the connection (reason: ${String(msg.payload?.reason)})`,
+        SERVER_ERROR_REASONS.includes(reason)
+          ? `Sendspin: Server refused the connection (reason: ${reason})`
+          : `Sendspin: Server refused the connection for an unknown reason. Text the server sent: "${cleanText(reason)}"`,
       );
       return this.fail();
     }

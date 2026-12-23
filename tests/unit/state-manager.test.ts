@@ -222,6 +222,48 @@ describe("StateManager", () => {
     });
   });
 
+  describe("plain text", () => {
+    it.each([
+      ["a line break", "A\r\nB", "A B"],
+      ["U+0000 and U+001F", "A\u0000B\u001fC", "A B C"],
+      ["U+007F and U+009F", "A\u007fB\u009fC", "A B C"],
+      ["no control character", "A\u00a0\u2028 é 🎵", "A\u00a0\u2028 é 🎵"],
+    ])("replaces control characters: %s", (_, text, shown) => {
+      const fields = { title: text, artist: text, album_artist: text };
+      sm.updateServerState({
+        metadata: { timestamp: 1, ...fields, album: text },
+      });
+      sm.updateGroupState({ group_name: text });
+
+      expect(sm.serverState.metadata).toEqual({
+        timestamp: 1,
+        title: shown,
+        artist: shown,
+        album_artist: shown,
+        album: shown,
+      });
+      expect(sm.groupState).toEqual({ group_name: shown });
+    });
+
+    it("replaces control characters in scheduled and held metadata", () => {
+      vi.useFakeTimers();
+      try {
+        sm.updateServerState({ metadata: { timestamp: 1, title: "A\nB" } }, 10);
+        vi.advanceTimersByTime(10);
+        expect(sm.serverState.metadata?.title).toBe("A B");
+
+        sm.updateServerState(
+          { metadata: { timestamp: 2, title: "C\nD" } },
+          null,
+        );
+        sm.applyHeldMetadata(() => 0);
+        expect(sm.serverState.metadata?.title).toBe("C D");
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+  });
+
   describe("clearConnectionState", () => {
     it("notifies only when there is server state to clear", () => {
       const cb = vi.fn();

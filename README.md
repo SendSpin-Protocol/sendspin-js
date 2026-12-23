@@ -90,6 +90,9 @@ player.destroy();
 Call `unlock()` directly from a click or tap handler, before any other awaited
 work, so the browser can initialize or resume audio during the user gesture.
 
+Titles, artist, album and group names are text the server sent. The SDK replaces
+control characters in them with spaces. Show them as text, never as HTML.
+
 Keep one player for repeated stops and starts, and call `destroy()` only when
 you drop it. A player dropped after `disconnect()` keeps its audio output open.
 
