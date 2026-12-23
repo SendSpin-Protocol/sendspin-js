@@ -694,7 +694,7 @@ describe("PairingManager (dynamic_pairing_code)", () => {
     expect(roundsLeft(ctx, 3)).toBe(19);
   });
 
-  it("does not count the round whose server tag verified", () => {
+  it("counts the round whose server tag verified", () => {
     const ctx = setup({ onPairingCode: vi.fn() });
     ctx.mgr.openPairingWindow();
     ctx.mgr.onActivate(["pairing"], dynamic());
@@ -703,10 +703,10 @@ describe("PairingManager (dynamic_pairing_code)", () => {
     const server = startRound(ctx, 1, 3);
     ctx.mgr.onPairConfirm({ server_kc: base64urlEncode(server.tag()) });
     ctx.mgr.onActivate(["playback"]);
-    expect(roundsLeft(ctx, 2)).toBe(18);
+    expect(roundsLeft(ctx, 2)).toBe(17);
   });
 
-  it("takes a verified round off its own window, not off a newer one", () => {
+  it("counts a verified round in its own window, not in a newer one", () => {
     const ctx = runToConfirm();
     ctx.mgr.openPairingWindow();
     ctx.mgr.onPairConfirm({ server_kc: base64urlEncode(ctx.server.tag()) });
@@ -883,8 +883,8 @@ describe("PairingManager (static_pairing_code)", () => {
     });
   }
 
-  function completeFrom(ctx: ReturnType<typeof staticSetup>) {
-    const server = serverPake(STATIC_PIN);
+  function completeFrom(ctx: ReturnType<typeof staticSetup>, index = 1) {
+    const server = serverPake(STATIC_PIN, index);
     ctx.mgr.onPairAuth({ pake_msg_1: base64urlEncode(server.publicShare) });
     const auth = lastOfType(ctx.sent, "client/pair-auth")!;
     server.derive(base64urlDecode(auth.payload!.pake_msg_2 as string));
@@ -986,7 +986,7 @@ describe("PairingManager (static_pairing_code)", () => {
     expect(inits).toHaveLength(1);
   });
 
-  it("exhausts the window on its fifth failed attempt", () => {
+  it("exhausts the window on its fifth attempt", () => {
     const ctx = staticSetup();
     ctx.mgr.openPairingWindow();
     for (let index = 1; index <= 5; index++) {
@@ -1004,6 +1004,64 @@ describe("PairingManager (static_pairing_code)", () => {
     expect(lastOfType(ctx.sent, "client/pair-init")!.payload).toEqual({
       pairing_index: 6,
     });
+  });
+
+  it.each([
+    [
+      "the server leaves pairing",
+      (mgr: PairingManager) => mgr.onActivate(["playback"]),
+    ],
+    ["the connection drops", (mgr: PairingManager) => mgr.reset()],
+    [
+      "the server aborts",
+      (mgr: PairingManager) => mgr.onAbort("user_cancelled"),
+    ],
+  ])("counts an attempt from server/pair-auth on, when %s", (_, end) => {
+    const ctx = staticSetup();
+    ctx.mgr.openPairingWindow();
+    const attempt = (sendAuth: boolean) => {
+      ctx.mgr.onActivate(["pairing"], { method: "static_pairing_code" });
+      expect(ctx.sent.at(-1)!.type).toBe("client/pair-init");
+      if (sendAuth) {
+        const { publicShare } = serverPake(STATIC_PIN);
+        ctx.mgr.onPairAuth({ pake_msg_1: base64urlEncode(publicShare) });
+      }
+      end(ctx.mgr);
+    };
+    for (let i = 0; i < 6; i++) attempt(false);
+    for (let i = 0; i < 5; i++) attempt(true);
+    ctx.mgr.onActivate(["pairing"], { method: "static_pairing_code" });
+    expect(ctx.sent.at(-1)!.type).toBe("client/pair-pending");
+  });
+
+  it.each([
+    ["too short", new Uint8Array(31).fill(1)],
+    ["a low-order point", new Uint8Array(32)],
+  ])("counts an attempt whose server/pair-auth share is %s", (_, share) => {
+    const ctx = staticSetup();
+    ctx.mgr.openPairingWindow();
+    for (let i = 1; i <= 5; i++) {
+      ctx.mgr.onActivate(["pairing"], { method: "static_pairing_code" });
+      expect(ctx.sent.at(-1)!.type).toBe("client/pair-init");
+      ctx.mgr.onPairAuth({ pake_msg_1: base64urlEncode(share) });
+      expect(ctx.close).toHaveBeenCalledTimes(i);
+      ctx.mgr.reset();
+    }
+    ctx.mgr.onActivate(["pairing"], { method: "static_pairing_code" });
+    expect(ctx.sent.at(-1)!.type).toBe("client/pair-pending");
+  });
+
+  it("completes the attempt that exhausts the window", () => {
+    const ctx = staticSetup();
+    ctx.mgr.openPairingWindow();
+    for (let index = 1; index <= 4; index++) {
+      ctx.mgr.onActivate(["pairing"], { method: "static_pairing_code" });
+      failAttempt(ctx, index);
+    }
+    ctx.mgr.onActivate(["pairing"], { method: "static_pairing_code" });
+    completeFrom(ctx, 5);
+    ctx.mgr.onPairFinalize();
+    expect(ctx.events.at(-1)).toBe("finalized");
   });
 
   it("counts a failed attempt in the window it started in", () => {
