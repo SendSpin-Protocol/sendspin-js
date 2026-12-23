@@ -98,6 +98,9 @@ const formatStatus = document.getElementById("format-status");
 const clockDrift = document.getElementById("clock-drift");
 const syncError = document.getElementById("sync-error");
 const outputLatency = document.getElementById("output-latency");
+const browserBaseLatency = document.getElementById("browser-base-latency");
+const browserOutputLatency = document.getElementById("browser-output-latency");
+const reportedLeadTime = document.getElementById("reported-lead-time");
 const resyncCount = document.getElementById("resync-count");
 const correctionModeStatus = document.getElementById("correction-mode-status");
 const correctionMethod = document.getElementById("correction-method");
@@ -234,6 +237,13 @@ function updateConnectionUI(connected, serverUrl = "") {
   connectBtn.textContent = "Connect";
 }
 
+// Highest outputLatency seen since the last connect, to catch short spikes
+let peakOutputLatencyMs = 0;
+
+function formatLatency(ms) {
+  return ms == null ? "not reported" : `${ms.toFixed(1)}ms`;
+}
+
 /**
  * Reset status display to default values
  */
@@ -246,6 +256,10 @@ function resetStatusDisplay() {
   clockDrift.textContent = "-";
   syncError.textContent = "-";
   outputLatency.textContent = "-";
+  browserBaseLatency.textContent = "-";
+  browserOutputLatency.textContent = "-";
+  peakOutputLatencyMs = 0;
+  reportedLeadTime.textContent = "-";
   resyncCount.textContent = "-";
   correctionModeStatus.textContent = "-";
   correctionMethod.textContent = "-";
@@ -492,6 +506,15 @@ function updateStatusDisplay() {
     if (sync.outputLatencyMs !== undefined) {
       outputLatency.textContent = `${sync.outputLatencyMs.toFixed(0)}ms`;
     }
+
+    browserBaseLatency.textContent = formatLatency(sync.browserBaseLatencyMs);
+    peakOutputLatencyMs = Math.max(
+      peakOutputLatencyMs,
+      sync.browserOutputLatencyMs ?? 0,
+    );
+    browserOutputLatency.textContent = `${formatLatency(sync.browserOutputLatencyMs)} (${formatLatency(peakOutputLatencyMs)})`;
+    reportedLeadTime.textContent =
+      sync.reportedLeadTimeMs == null ? "-" : `${sync.reportedLeadTimeMs}ms`;
 
     if (sync.resyncCount !== undefined) {
       resyncCount.textContent = sync.resyncCount.toString();

@@ -127,7 +127,11 @@ export class SendspinPlayer {
       storage,
       useOutputLatencyCompensation: config.useOutputLatencyCompensation ?? true,
       correctionThresholds: config.correctionThresholds,
+      onOutputBufferChange: () => this.core._outputBufferChanged(),
     });
+
+    this.core._outputBufferMsSource = () =>
+      this.scheduler.measureOutputBufferMs();
 
     // Wire core events to scheduler
     this.core._setDecodePacing(
@@ -294,9 +298,11 @@ export class SendspinPlayer {
   }
 
   /**
-   * Update the reported startup lead time at runtime (ms). Reported to the
-   * server via client/state. Debounce calls to avoid reacting to transient
-   * fluctuations. Throws RangeError if not a non-negative finite number.
+   * Update the minimum startup lead time at runtime (ms). The player reports
+   * this or the output latency the browser reports plus 50 ms, whichever is
+   * higher.
+   * Debounce calls to avoid reacting to transient fluctuations. Throws
+   * RangeError if not a non-negative finite number.
    */
   setRequiredLeadTimeMs(leadTimeMs: number): void {
     this.core.setRequiredLeadTimeMs(leadTimeMs);
@@ -448,8 +454,17 @@ export class SendspinPlayer {
     correctionMethod: "none" | "samples" | "rate" | "resync";
     samplesAdjusted: number;
     correctionMode: CorrectionMode;
+    /** AudioContext.baseLatency, null when there is no context or the browser lacks it. */
+    browserBaseLatencyMs: number | null;
+    /** AudioContext.outputLatency, null when there is no context or the browser lacks it. */
+    browserOutputLatencyMs: number | null;
+    /** The required_lead_time_ms last sent to the server, null before the first one. */
+    reportedLeadTimeMs: number | null;
   } {
-    return this.scheduler.syncInfo;
+    return {
+      ...this.scheduler.syncInfo,
+      reportedLeadTimeMs: this.core._reportedLeadTimeMs,
+    };
   }
 }
 

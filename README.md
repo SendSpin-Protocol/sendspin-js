@@ -193,6 +193,22 @@ const player = new SendspinPlayer({
 Report the startup lead time and ongoing jitter buffer the player needs to the
 server via `client/state`. Lower values mean lower latency at the risk of
 underruns. Defaults are `requiredLeadTimeMs: 250` and `minBufferMs: 250`.
+`requiredLeadTimeMs` is a minimum. Audio already handed to the browser's output
+still plays after a `stream/clear`, so `SendspinPlayer` reports at least the
+output latency the browser reports, plus 50 ms for network and decoding time. A
+rise has to hold for about 1 second first, and a drop for at least 5 seconds.
+`useOutputLatencyCompensation: false` does not turn this off.
+
+This only covers what the browser reports, which can be too little:
+
+- Browsers without `outputLatency`, such as Safari before 18.4 and many older
+  Cast and TV browsers. The player assumes 40 ms.
+- Bluetooth on Android and iPhone.
+- Privacy modes that return a fixed latency.
+- An `audioElement` you pass on desktop, which buffers more audio and can play
+  on another output than the `AudioContext`.
+
+Set `requiredLeadTimeMs` high enough for these if your app supports them.
 
 ```typescript
 const player = new SendspinPlayer({
@@ -342,7 +358,10 @@ const { clientId, pairingToken } = loadSendspinClientIdentity();
 Apps that need the decoded PCM stream (e.g. visualizers) can use
 `SendspinCore` on its own and skip the playback layer. `SendspinCore` emits
 `DecodedAudioChunk` events; `AudioScheduler` is the Web Audio consumer that
-`SendspinPlayer` wires for you.
+`SendspinPlayer` wires for you. With your own audio output, set
+`requiredLeadTimeMs` to at least the audio your output buffers, since the spec
+requires the reported lead time to cover what still plays after a
+`stream/clear`.
 
 ```typescript
 import { SendspinCore } from '@sendspin/sendspin-js';

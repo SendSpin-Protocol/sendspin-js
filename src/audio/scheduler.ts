@@ -21,6 +21,7 @@ import {
   RecorrectionMonitor,
   RECORRECTION_CUTOVER_GUARD_SEC,
 } from "./recorrection-monitor.js";
+import { OutputBufferEstimate } from "./output-buffer-estimate.js";
 import { OutputLatencyTracker } from "./output-latency-tracker.js";
 import {
   getUnreportedOutputLatencyMs,
@@ -86,6 +87,8 @@ export interface AudioSchedulerOptions {
   correctionThresholds?: Partial<
     Record<CorrectionMode, Partial<CorrectionThresholds>>
   >;
+  /** @internal */
+  onOutputBufferChange?: () => void;
 }
 
 const DEFAULT_CORRECTION_THRESHOLDS: Record<
@@ -166,6 +169,8 @@ export class AudioScheduler {
   private clockSource = new ClockSource();
   private recorrectionMonitor: RecorrectionMonitor;
   private latencyTracker: OutputLatencyTracker;
+  private outputBuffer = new OutputBufferEstimate();
+  private onOutputBufferChange?: () => void;
 
   private stateManager: StateManager;
   private timeFilter: SendspinTimeFilter;
@@ -212,6 +217,7 @@ export class AudioScheduler {
     }
 
     this.latencyTracker = new OutputLatencyTracker(options.storage ?? null);
+    this.onOutputBufferChange = options.onOutputBufferChange;
     if (this.isCastRuntime) {
       this.clockSource.disableTimestampPromotion();
     }
@@ -253,7 +259,27 @@ export class AudioScheduler {
    * both of its clocks in the render-clock domain.
    */
   private measurePlayoutLatencySec(): number {
+    if (this.readOutputBuffer()) this.onOutputBufferChange?.();
     return this.latencyTracker.getSmoothedUs(this.audioContext) / 1_000_000;
+  }
+
+  private readOutputBuffer(): boolean {
+    // Browsers report 0 or a stale latency while the context is not running.
+    if (this.audioContext?.state !== "running") return false;
+    return this.outputBuffer.add(
+      this.latencyTracker.getRawUs(this.audioContext),
+      this.audioContext.currentTime,
+    );
+  }
+
+  /** @internal Estimated audio in ms that keeps playing after all sources stop. */
+  measureOutputBufferMs(): number {
+    // Also read here, since nothing is scheduled between streams.
+    this.readOutputBuffer();
+    return (
+      Math.ceil(Math.round(this.outputBuffer.us) / 1000) +
+      getUnreportedOutputLatencyMs()
+    );
   }
 
   private getTargetScheduledHorizonSec(): number {
@@ -454,7 +480,11 @@ export class AudioScheduler {
     correctionMethod: "none" | "samples" | "rate" | "resync";
     samplesAdjusted: number;
     correctionMode: CorrectionMode;
+    browserBaseLatencyMs: number | null;
+    browserOutputLatencyMs: number | null;
   } {
+    const toMs = (sec: number | undefined) =>
+      sec === undefined ? null : sec * 1000;
     return {
       clockDriftPercent: this.timeFilter.drift * 100,
       syncErrorMs: this.currentSyncErrorMs,
@@ -466,6 +496,8 @@ export class AudioScheduler {
       correctionMethod: this.currentCorrectionMethod,
       samplesAdjusted: this.lastSamplesAdjusted,
       correctionMode: this._correctionMode,
+      browserBaseLatencyMs: toMs(this.audioContext?.baseLatency),
+      browserOutputLatencyMs: toMs(this.audioContext?.outputLatency),
     };
   }
 
@@ -1225,6 +1257,7 @@ export class AudioScheduler {
       this.audioContext.close();
       this.audioContext = null;
     }
+    this.outputBuffer.reset();
     this.gainNode = null;
     this.streamDestination = null;
     if (this.outputMode === "media-element" && this.audioElement) {

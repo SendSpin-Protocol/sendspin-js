@@ -38,6 +38,8 @@ const STATE_UPDATE_INTERVAL = 5000; // 5 seconds
 
 const DEFAULT_REQUIRED_LEAD_TIME_MS = 250;
 const DEFAULT_MIN_BUFFER_MS = 250;
+// Network and decoding time on top of the output buffer.
+const OUTPUT_BUFFER_MARGIN_MS = 50;
 const MAX_MIN_BUFFER_MS = 5000;
 const MAX_TEXT_BYTES = 64;
 const MAX_HELLO_BYTES = 16384;
@@ -153,6 +155,8 @@ export class ProtocolHandler {
   private awaitingFirstMetadata = false;
   private skipHardwareRead = false;
   private lastSentState: string | null = null;
+  private lastSentPlayer: ClientStatePlayer | null = null;
+  private keepLastVolume = false;
   private readonly hello: ClientHello;
 
   constructor(
@@ -609,6 +613,7 @@ export class ProtocolHandler {
     const serialized = JSON.stringify(payload);
     if (serialized === this.lastSentState) return;
     this.lastSentState = serialized;
+    this.lastSentPlayer = payload.player ?? null;
 
     const message: ClientState = {
       type: "client/state" as MessageType.CLIENT_STATE,
@@ -617,10 +622,36 @@ export class ProtocolHandler {
     this.sender.sendControl(message);
   }
 
+  /** The required_lead_time_ms last sent to the server. */
+  get reportedLeadTimeMs(): number | null {
+    return this.lastSentPlayer?.required_lead_time_ms ?? null;
+  }
+
+  /** Report the lead time again when the output buffer changed it. */
+  outputBufferChanged(): void {
+    if (this.leadTimeMs() === this.reportedLeadTimeMs) return;
+    // Hardware can still read the old volume right after a volume command.
+    this.keepLastVolume = true;
+    this.sendStateUpdate();
+    this.keepLastVolume = false;
+  }
+
+  // Audio already in the output buffer still plays after a stream/clear.
+  private leadTimeMs(): number {
+    const bufferMs = this.streamHandler.measureOutputBufferMs();
+    if (bufferMs === 0) return this.requiredLeadTimeMs;
+    return Math.max(
+      this.requiredLeadTimeMs,
+      bufferMs + OUTPUT_BUFFER_MARGIN_MS,
+    );
+  }
+
   private playerState(): ClientStatePlayer {
     let volume = this.stateManager.volume;
     let muted = this.stateManager.muted;
-    if (
+    if (this.keepLastVolume && this.lastSentPlayer) {
+      ({ volume = volume, muted = muted } = this.lastSentPlayer);
+    } else if (
       !this.skipHardwareRead &&
       this.useHardwareVolume &&
       this.getExternalVolume
@@ -634,7 +665,7 @@ export class ProtocolHandler {
       volume,
       muted,
       output_delay_ms: clampSyncDelayMs(this.streamHandler.getSyncDelayMs()),
-      required_lead_time_ms: this.requiredLeadTimeMs,
+      required_lead_time_ms: this.leadTimeMs(),
       min_buffer_ms: this.minBufferMs,
       supported_commands: this.playerCommands,
     };

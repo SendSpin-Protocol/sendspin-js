@@ -278,8 +278,8 @@
               </button>
             </div>
             <small
-              >Startup warmup reported to the server (codec init, decode,
-              DAC)</small
+              >Minimum startup lead time reported to the server. The player
+              reports at least the browser's output latency plus 50 ms</small
             >
           </div>
           <div class="form-group">
@@ -541,6 +541,18 @@
             <div class="status-item">
               <span class="status-label">Output Latency</span>
               <span id="output-latency" class="status-value">-</span>
+            </div>
+            <div class="status-item">
+              <span class="status-label">Browser baseLatency</span>
+              <span id="browser-base-latency" class="status-value">-</span>
+            </div>
+            <div class="status-item">
+              <span class="status-label">Browser outputLatency (peak)</span>
+              <span id="browser-output-latency" class="status-value">-</span>
+            </div>
+            <div class="status-item">
+              <span class="status-label">Reported Lead Time</span>
+              <span id="reported-lead-time" class="status-value">-</span>
             </div>
             <div class="status-item">
               <span class="status-label">Resync Count</span>

@@ -71,6 +71,7 @@ export class SendspinCore implements StreamHandler {
   private _onSyncDelayChange?: (delayMs: number) => void;
   private _onConnectionOpen?: () => void;
   private _onConnectionClose?: () => void;
+  private _measureOutputBufferMs?: () => number;
 
   constructor(config: SendspinCoreConfig) {
     if (!config.storage) {
@@ -357,6 +358,11 @@ export class SendspinCore implements StreamHandler {
 
   getSyncDelayMs(): number {
     return this._syncDelayMs;
+  }
+
+  /** @internal */
+  measureOutputBufferMs(): number {
+    return this._measureOutputBufferMs?.() ?? 0;
   }
 
   // ========================================
@@ -712,5 +718,20 @@ export class SendspinCore implements StreamHandler {
   /** @internal Seconds of received audio not yet decoded. */
   get _undecodedRunwaySec(): number {
     return this.decodeQueue?.runwaySec() ?? 0;
+  }
+
+  /** @internal */
+  set _outputBufferMsSource(source: (() => number) | undefined) {
+    this._measureOutputBufferMs = source;
+  }
+
+  /** @internal */
+  _outputBufferChanged(): void {
+    this.protocolHandler.outputBufferChanged();
+  }
+
+  /** @internal */
+  get _reportedLeadTimeMs(): number | null {
+    return this.protocolHandler.reportedLeadTimeMs;
   }
 }
