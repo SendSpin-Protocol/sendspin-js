@@ -60,6 +60,8 @@ const SCHEDULE_REFILL_MIN_THRESHOLD_SEC = 0.1;
 const SCHEDULE_REFILL_MAX_THRESHOLD_SEC = 5;
 // Covers output latency and decode time on top of the scheduling horizon.
 const DECODE_LEAD_MARGIN_SEC = 1;
+// How soon a cutover starts new audio when none is kept to follow.
+const CUTOVER_MIN_LEAD_SEC = 0.01;
 
 const VOLUME_RAMP_TIME_CONSTANT_SEC = 0.015;
 
@@ -333,8 +335,7 @@ export class AudioScheduler {
     const incrementResyncCount = options.incrementResyncCount ?? false;
     const markCooldown = options.markCooldown ?? true;
     const nowMs = performance.now();
-    const cutoffTime =
-      this.audioContext.currentTime + RECORRECTION_CUTOVER_GUARD_SEC;
+    const currentTime = this.audioContext.currentTime;
     if (incrementResyncCount) {
       this.resyncCount++;
       this._intervalResyncCount++;
@@ -343,10 +344,17 @@ export class AudioScheduler {
     this.currentCorrectionMethod = "resync";
     this.lastSamplesAdjusted = 0;
     this.currentPlaybackRate = 1.0;
-    const cutResult = this.cutScheduledSources(cutoffTime);
-    this.recorrectionMonitor.setMinScheduleTime(
-      Math.max(cutoffTime, cutResult.keptTailEndTimeSec),
+    const { keptTailEndTimeSec } = this.cutScheduledSources(
+      currentTime + RECORRECTION_CUTOVER_GUARD_SEC,
     );
+    if (keptTailEndTimeSec > currentTime) {
+      // New audio follows the kept audio, which can end before the guard does.
+      this.recorrectionMonitor.clearMinScheduleTime();
+    } else {
+      this.recorrectionMonitor.setMinScheduleTime(
+        currentTime + CUTOVER_MIN_LEAD_SEC,
+      );
+    }
     this.nextPlaybackTime = 0;
     this.nextScheduleTime = 0;
     this.lastScheduledServerTime = 0;
@@ -905,6 +913,7 @@ export class AudioScheduler {
       let scheduleTime: number;
       let playbackRate: number;
       let startOffsetSec = 0;
+      let followsPlaced = true;
 
       const targetPlaybackTime = this.computeTargetPlaybackTime(
         chunk.serverTime,
@@ -918,18 +927,7 @@ export class AudioScheduler {
         this.recorrectionMonitor.armStartupGrace(nowMs, isTimestamp);
         playbackTime = targetPlaybackTime;
         scheduleTime = playbackTime - scheduleAdvanceSec;
-        const minScheduleTimeSec = this.recorrectionMonitor.minScheduleTimeSec;
-        if (minScheduleTimeSec !== null) {
-          // After a cutover, drop backlog that ends at or before the kept tail
-          // and trim the chunk overlapping it, so the snap claws back lateness.
-          if (scheduleTime + chunk.buffer.duration <= minScheduleTimeSec) {
-            continue;
-          }
-          startOffsetSec = Math.max(0, minScheduleTimeSec - scheduleTime);
-          scheduleTime += startOffsetSec;
-          playbackTime += startOffsetSec;
-        }
-        this.recorrectionMonitor.clearMinScheduleTime();
+        followsPlaced = false;
         playbackRate = 1.0;
       } else {
         const serverGapUs = chunk.serverTime - this.lastScheduledServerTime;
@@ -942,6 +940,8 @@ export class AudioScheduler {
             const gapSec = gapFrames / chunk.buffer.sampleRate;
             this.nextPlaybackTime += gapSec;
             this.nextScheduleTime += gapSec;
+            // Audio placed earlier can fill the gap and run past its end.
+            followsPlaced = false;
           }
           const syncErrorSec = this.nextPlaybackTime - targetPlaybackTime;
           const syncErrorMs = syncErrorSec * 1000;
@@ -956,16 +956,11 @@ export class AudioScheduler {
             Math.abs(correctionErrorMs) > thresholds.resyncAboveMs &&
             canHardResync
           ) {
-            this.recorrectionMonitor.noteHardResync(nowMs);
-            this.resyncCount++;
-            this._intervalResyncCount++;
-            this.resetSyncErrorEma();
-            this.cutScheduledSources(targetPlaybackTime - scheduleAdvanceSec);
-            playbackTime = targetPlaybackTime;
-            scheduleTime = playbackTime - scheduleAdvanceSec;
-            playbackRate = 1.0;
-            this.currentCorrectionMethod = "resync";
-            this.lastSamplesAdjusted = 0;
+            this.audioBufferQueue.unshift(chunk);
+            this.performGuardedCutover("recorrection", {
+              incrementResyncCount: true,
+            });
+            return;
           } else if (Math.abs(correctionErrorMs) > thresholds.resyncAboveMs) {
             playbackTime = this.nextPlaybackTime;
             scheduleTime = this.nextScheduleTime;
@@ -1024,13 +1019,35 @@ export class AudioScheduler {
             this.resyncCount++;
             this._intervalResyncCount++;
             this.cutScheduledSources(targetPlaybackTime - scheduleAdvanceSec);
+            // This chunk replaces the older ones the cut put back.
+            this.audioBufferQueue = this.audioBufferQueue.filter(
+              (queued) => queued.serverTime > chunk.serverTime,
+            );
           }
+          followsPlaced = false;
           playbackTime = targetPlaybackTime;
           scheduleTime = playbackTime - scheduleAdvanceSec;
           playbackRate = 1.0;
           this.currentCorrectionMethod = "resync";
           this.lastSamplesAdjusted = 0;
         }
+      }
+
+      if (!followsPlaced) {
+        // Drop backlog the placed audio already covers and trim the chunk
+        // overlapping it, so the snap claws back lateness.
+        startOffsetSec = this.measurePlacedOverlapSec(chunk, scheduleTime);
+        if (startOffsetSec >= chunk.buffer.duration) {
+          // The next chunk goes to its own time, since this one may have cut the
+          // tail or moved past a gap.
+          this.nextPlaybackTime = 0;
+          this.nextScheduleTime = 0;
+          this.lastScheduledServerTime = 0;
+          continue;
+        }
+        scheduleTime += startOffsetSec;
+        playbackTime += startOffsetSec;
+        this.recorrectionMonitor.clearMinScheduleTime();
       }
 
       this.currentPlaybackRate = playbackRate;
@@ -1075,6 +1092,30 @@ export class AudioScheduler {
     }
     this.scheduleQueueRefill(targetScheduledHorizonSec);
     this.emitStatusLog(nowMs);
+  }
+
+  /**
+   * How much of the chunk's start is over before the placed audio ahead of it
+   * ends, or was already placed. Audio from later in the stream doesn't count.
+   */
+  private measurePlacedOverlapSec(
+    chunk: AudioBufferQueueItem,
+    scheduleTime: number,
+  ): number {
+    const minScheduleTimeSec = this.recorrectionMonitor.minScheduleTimeSec;
+    let overlapSec = Math.max(0, (minScheduleTimeSec ?? 0) - scheduleTime);
+    for (const entry of this.scheduledSources) {
+      if (entry.serverTime > chunk.serverTime) continue;
+      const coveredSec =
+        (entry.serverTime - chunk.serverTime) / 1_000_000 +
+        entry.buffer.duration;
+      overlapSec = Math.max(
+        overlapSec,
+        entry.endTime - scheduleTime,
+        coveredSec,
+      );
+    }
+    return overlapSec;
   }
 
   /**

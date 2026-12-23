@@ -772,6 +772,246 @@ describe("AudioScheduler cutover backlog handling", () => {
   });
 });
 
+describe("AudioScheduler replacing audio without losing any", () => {
+  // When each source that was not cut plays.
+  function played(h: Harness) {
+    return h.ctx.startedSources
+      .filter((s) => s.stopped === null)
+      .map((s) => ({
+        start: s.started!,
+        end:
+          s.started! + (s.buffer!.duration - s.offset) / s.playbackRate.value,
+      }))
+      .sort((a, b) => a.start - b.start);
+  }
+
+  it("continues right after the placed audio when less than the guard is placed", () => {
+    const h = setup();
+    const base = nowUs();
+    for (const ms of [50, 150]) {
+      h.scheduler.handleDecodedChunk(makeChunk(base + ms * 1000, 0));
+    }
+    h.scheduler.processAudioQueue();
+
+    h.scheduler.setSyncDelay(1);
+    h.scheduler.handleDecodedChunk(makeChunk(base + 250_000, 0));
+    h.scheduler.processAudioQueue();
+
+    const [, second, third] = h.ctx.startedSources;
+    expect(third.started!).toBeCloseTo(second.started! + 0.1, 6);
+    expect(third.offset).toBeCloseTo(0.001, 6);
+  });
+
+  it("starts right away when a cutover keeps no audio", () => {
+    const h = setup();
+    const base = nowUs();
+    h.scheduler.handleDecodedChunk(makeChunk(base + 400_000, 0));
+    h.scheduler.processAudioQueue();
+
+    h.tf.clientOffsetUs = -350_000;
+    h.scheduler.setSyncDelay(10);
+
+    const replacement = h.ctx.startedSources.at(-1)!;
+    expect(replacement.started!).toBeCloseTo(h.ctx.currentTime + 0.04, 6);
+    expect(replacement.offset).toBe(0);
+  });
+
+  it("stays in sync after one resync when playback is late in quality mode", () => {
+    const h = setup({ correctionMode: "quality" });
+    const chunkUs = 20_000;
+    const frames = SAMPLE_RATE / 50;
+    const base = nowUs();
+    const step = (i: number) => {
+      h.scheduler.handleDecodedChunk(
+        makeChunk(base + 1_000_000 + i * chunkUs, 0, frames),
+      );
+      h.scheduler.processAudioQueue();
+      nowMsValue += 20;
+      h.ctx.currentTime += 0.02;
+    };
+    // Past the startup grace, then the clocks move and playback is 60 ms late.
+    for (let i = 0; i < 100; i++) step(i);
+    h.tf.clientOffsetUs = -60_000;
+    for (let i = 100; i < 500; i++) step(i);
+
+    expect(h.scheduler.syncInfo.resyncCount).toBe(1);
+    expect(h.scheduler.syncInfo.syncErrorMs).toBeCloseTo(0, 6);
+    const sources = played(h);
+    for (let i = 1; i < sources.length; i++) {
+      expect(sources[i].start).toBeCloseTo(sources[i - 1].end, 6);
+    }
+  });
+
+  it("continues after the audio a clear kept right after a cutover", () => {
+    const h = setup();
+    const base = nowUs();
+    for (const ms of [50, 150]) {
+      h.scheduler.handleDecodedChunk(makeChunk(base + ms * 1000, 0));
+    }
+    h.scheduler.processAudioQueue();
+    const [kept] = h.ctx.startedSources;
+
+    h.scheduler.setSyncDelay(1);
+    h.state.clearStreamFrom(base + 150_000);
+    h.scheduler.clearBuffersFrom(base + 150_000);
+    h.scheduler.handleDecodedChunk(
+      makeChunk(base + 150_000, h.state.streamGeneration),
+    );
+    h.scheduler.processAudioQueue();
+
+    const replacement = h.ctx.startedSources.at(-1)!;
+    expect(replacement.started!).toBeCloseTo(kept.started! + 0.1, 6);
+    expect(replacement.offset).toBeCloseTo(0.001, 6);
+  });
+
+  it("plays a resent chunk once", () => {
+    const h = setup();
+    const base = nowUs() + 1_000_000;
+    const send = (i: number) =>
+      h.scheduler.handleDecodedChunk(
+        makeChunk(base + i * 50_000, 0, SAMPLE_RATE / 20),
+      );
+    for (let i = 0; i < 10; i++) send(i);
+    h.scheduler.processAudioQueue();
+    // Past the startup grace, so the resend may replace placed audio.
+    nowMsValue += 1_100;
+    h.ctx.currentTime += 1.1;
+    // 1 ms late, so the placed copy starts after the resent one should.
+    h.tf.clientOffsetUs = -1_000;
+    send(4);
+    h.scheduler.processAudioQueue();
+
+    const sources = played(h);
+    expect(sources).toHaveLength(10);
+    for (let i = 1; i < sources.length; i++) {
+      expect(sources[i].start).toBeCloseTo(sources[i - 1].end, 6);
+    }
+  });
+
+  it("never plays a chunk after a server gap over audio that is still playing", () => {
+    const h = setup();
+    const base = nowUs();
+    for (let i = 0; i < 3; i++) {
+      h.scheduler.handleDecodedChunk(makeChunk(base + i * 100_000, 0));
+    }
+    h.scheduler.processAudioQueue();
+
+    // Playback is 170 ms late and the startup grace blocks another resync.
+    h.tf.clientOffsetUs = -170_000;
+    h.scheduler.handleDecodedChunk(makeChunk(base + 420_000, 0));
+    h.scheduler.processAudioQueue();
+
+    const [, , third, afterGap] = h.ctx.startedSources;
+    expect(third.stopped).toBeNull();
+    expect(afterGap.started!).toBeCloseTo(third.started! + 0.1, 6);
+    expect(afterGap.offset).toBeCloseTo(0.05, 6);
+  });
+
+  it("continues after the placed audio when a resync drops the resent chunk", () => {
+    const h = setup();
+    const base = nowUs() + 1_000_000;
+    const half = SAMPLE_RATE / 20;
+    h.scheduler.handleDecodedChunk(makeChunk(base, 0));
+    h.scheduler.handleDecodedChunk(makeChunk(base + 100_000, 0, half));
+    h.scheduler.processAudioQueue();
+    // Past the startup grace, so the resend may replace placed audio.
+    nowMsValue += 1_010;
+    h.ctx.currentTime += 1.01;
+    // Playback is 10 ms late, so the first chunk outlasts its resent half.
+    h.tf.clientOffsetUs = -10_000;
+    h.scheduler.handleDecodedChunk(makeChunk(base + 50_000, 0, half));
+    h.scheduler.processAudioQueue();
+
+    const sources = played(h);
+    expect(sources).toHaveLength(2);
+    expect(sources[1].start).toBeCloseTo(sources[0].end, 6);
+  });
+
+  it("does not repeat kept audio when a resent chunk waits during a cutover", () => {
+    const h = setup({ syncDelayMs: 140 });
+    const base = nowUs();
+    for (const ms of [190, 290]) {
+      h.scheduler.handleDecodedChunk(makeChunk(base + ms * 1000, 0));
+    }
+    h.scheduler.processAudioQueue();
+    h.scheduler.handleDecodedChunk(makeChunk(base + 190_000, 0));
+
+    h.scheduler.setSyncDelay(1);
+
+    const sources = played(h);
+    expect(sources).toHaveLength(2);
+  });
+
+  it("plays an earlier chunk that arrives after later audio was placed", () => {
+    const h = setup();
+    const base = nowUs();
+    h.scheduler.handleDecodedChunk(makeChunk(base + 500_000, 0));
+    h.scheduler.processAudioQueue();
+    h.scheduler.handleDecodedChunk(makeChunk(base + 100_000, 0));
+    h.scheduler.processAudioQueue();
+
+    expect(h.ctx.startedSources).toHaveLength(2);
+    const [later, earlier] = h.ctx.startedSources;
+    expect(later.stopped).toBeNull();
+    expect(earlier.started!).toBeCloseTo(later.started! - 0.4, 6);
+    expect(earlier.offset).toBe(0);
+  });
+
+  it("plays an earlier chunk that waits during a cutover", () => {
+    const h = setup();
+    const base = nowUs();
+    h.scheduler.handleDecodedChunk(makeChunk(base + 250_000, 0));
+    h.scheduler.processAudioQueue();
+    h.scheduler.handleDecodedChunk(makeChunk(base + 100_000, 0));
+
+    h.scheduler.setSyncDelay(1);
+
+    expect(h.ctx.startedSources).toHaveLength(2);
+    const [kept, earlier] = h.ctx.startedSources;
+    expect(kept.stopped).toBeNull();
+    expect(earlier.started!).toBeCloseTo(kept.started! - 0.151, 6);
+    expect(earlier.offset).toBe(0);
+  });
+
+  it("continues after the kept audio once an earlier chunk filled the time before it", () => {
+    const h = setup();
+    const base = nowUs();
+    const send = (ms: number) =>
+      h.scheduler.handleDecodedChunk(
+        makeChunk(base + ms * 1000, 0, SAMPLE_RATE / 50),
+      );
+    send(250);
+    h.scheduler.processAudioQueue();
+    send(230);
+    send(270);
+
+    h.scheduler.setSyncDelay(10);
+
+    const sources = played(h);
+    expect(sources).toHaveLength(3);
+    expect(sources[1].start).toBeGreaterThanOrEqual(sources[0].end);
+    expect(sources[2].start).toBeCloseTo(sources[1].end, 6);
+  });
+
+  it("adds no silence after a chunk that is over before the kept audio ends", () => {
+    const h = setup();
+    const base = nowUs();
+    const send = (ms: number) =>
+      h.scheduler.handleDecodedChunk(
+        makeChunk(base + ms * 1000, 0, SAMPLE_RATE / 50),
+      );
+    send(250);
+    h.scheduler.processAudioQueue();
+    for (const ms of [230, 270, 290]) send(ms);
+
+    h.scheduler.setSyncDelay(25);
+
+    const sources = played(h);
+    expect(sources).toHaveLength(3);
+    expect(sources[2].start).toBeCloseTo(sources[1].end, 6);
+  });
+});
+
 describe("AudioScheduler cut requeue ordering", () => {
   it("restores serverTime order when a cut requeues behind a queued chunk", () => {
     const h = setup();
